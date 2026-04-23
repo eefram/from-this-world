@@ -1,0 +1,1836 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>From This World — A Pilgrim's Progress</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{background:#0a0808;width:100%;height:100vh;display:flex;align-items:center;justify-content:center;overflow:hidden;user-select:none;-webkit-user-select:none}
+#wrap{position:relative;width:800px;height:600px}
+canvas{display:block;image-rendering:pixelated;image-rendering:crisp-edges}
+#ni{position:absolute;left:50%;top:168px;transform:translateX(-50%);width:280px;display:none;background:#0d0b06;border:2px solid #c0943a;color:#f0e6c0;font:18px 'Courier New',monospace;padding:10px 16px;outline:none;text-align:center;letter-spacing:1px;z-index:10;border-radius:4px}
+</style>
+</head>
+<body>
+<div id="wrap">
+<canvas id="c" width="800" height="600"></canvas>
+<input id="ni" type="text" maxlength="20" placeholder="Enter your name…" autocomplete="off" spellcheck="false">
+</div>
+<script>
+'use strict';
+
+// ============================================================
+// 1. CONSTANTS & CONFIG
+// ============================================================
+const CW = 800, CH = 600;
+const HUD_T = 60;            // top HUD height
+const HUD_B = 110;           // bottom HUD height
+const PY1 = HUD_T;           // play area top y
+const PY2 = CH - HUD_B;      // play area bottom y (490)
+const PH  = PY2 - PY1;       // play area height (430)
+
+const TILE = 32;
+
+// ============================================================
+// 2. GAME STATE
+// ============================================================
+const GS = {
+  name: 'Christian',
+  bg: 'tinker',
+  stats: { faith:5, courage:5, wisdom:5, humility:5 },
+  burden: 80,
+  saved: false,
+  compassClear: false,
+  guilt: 0,
+  dark: 0,           // worldDarkness 0–100
+  inv: ['compass'],  // 'compass' | 'scroll' | 'sword'
+  comp: null,        // companion object or null
+  scene: 'cc',       // current scene key
+  flags: {
+    metEvangelist: false,
+    sloughHelped: false,
+    followedWW: false,
+    wicketPassed: false,
+    crossDone: false,
+    swordGot: false,
+    faithfulJoined: false,
+    faithfulLeft: false,
+    scrollLost: false,
+  },
+  end: null          // 'heaven' | 'hell'
+};
+
+const BKGS = {
+  tinker:   { label:'The Tinker',   flavor:'Balanced and ordinary. The everyman\'s path.',      stats:{faith:5,courage:5,wisdom:5,humility:5}, burden:80,  col:'#527040' },
+  soldier:  { label:'The Soldier',  flavor:'Skilled in battle, but heavy with pride.',          stats:{faith:4,courage:8,wisdom:4,humility:2}, burden:100, col:'#7a3020' },
+  scholar:  { label:'The Scholar',  flavor:'Rich in knowledge. Thin in trust.',                 stats:{faith:2,courage:4,wisdom:9,humility:5}, burden:100, col:'#304070' },
+  merchant: { label:'The Merchant', flavor:'Comfortable. Worldly. The hardest road of all.',   stats:{faith:1,courage:3,wisdom:5,humility:3}, burden:100, col:'#7a5820' },
+};
+
+// ============================================================
+// 3. PLAYER
+// ============================================================
+const PL = {
+  x:200, y:PY1+200,
+  w:14, h:24,
+  hp:100, maxHp:100,
+  atkCd:0, prayCd:0, invFrames:0,
+  atkFlash:0, prayAura:0,
+  facing:'right'
+};
+
+function plSpeed() {
+  const b = GS.burden;
+  if (b >= 75) return 1.5;
+  if (b >= 50) return 2.3;
+  if (b >= 25) return 2.9;
+  return 3.4;
+}
+function plAtk() {
+  let a = 6 + GS.stats.courage * 2;
+  if (GS.inv.includes('sword')) a = Math.floor(a * 1.5);
+  if (GS.comp) a += GS.comp.combatBonus;
+  return a;
+}
+
+// ============================================================
+// 4. INPUT
+// ============================================================
+const K = {}, KP = {};
+let MX=0, MY=0, MC=false;
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+const ni     = document.getElementById('ni');
+
+document.addEventListener('keydown', e => { K[e.key]=true; if(e.key===' '||e.key.startsWith('Arrow')) e.preventDefault(); });
+document.addEventListener('keyup',   e => { K[e.key]=false; });
+canvas.addEventListener('mousemove', e => { const r=canvas.getBoundingClientRect(); MX=e.clientX-r.left; MY=e.clientY-r.top; });
+canvas.addEventListener('mousedown', e => { const r=canvas.getBoundingClientRect(); MX=e.clientX-r.left; MY=e.clientY-r.top; MC=true; });
+
+function jp(k) { return K[k] && !KP[k]; }
+function inR(px,py,rx,ry,rw,rh) { return px>=rx&&px<=rx+rw&&py>=ry&&py<=ry+rh; }
+
+// ============================================================
+// 5. DRAWING UTILITIES
+// ============================================================
+function fr(x,y,w,h,c)     { ctx.fillStyle=c;   ctx.fillRect(~~x,~~y,w,h); }
+function sr(x,y,w,h,c,lw=1){ ctx.strokeStyle=c; ctx.lineWidth=lw; ctx.strokeRect(~~x+.5,~~y+.5,w,h); }
+function fc(x,y,r,c)        { ctx.fillStyle=c;   ctx.beginPath(); ctx.arc(~~x,~~y,r,0,Math.PI*2); ctx.fill(); }
+
+function ft(txt,x,y,c,sz=13,al='left',bold=false) {
+  ctx.fillStyle=c; ctx.textAlign=al;
+  ctx.font=(bold?'bold ':'')+sz+'px monospace';
+  ctx.fillText(txt,~~x,~~y);
+}
+
+function wt(txt,x,y,mw,c,sz=13,lh=18) {
+  ctx.fillStyle=c; ctx.textAlign='left'; ctx.font=sz+'px monospace';
+  const words=txt.split(' '); let line='', cy=y;
+  for(const w of words){
+    const t=line?line+' '+w:w;
+    if(ctx.measureText(t).width>mw&&line){ ctx.fillText(line,~~x,~~cy); line=w; cy+=lh; }
+    else line=t;
+  }
+  if(line) ctx.fillText(line,~~x,~~cy);
+  return cy+lh;
+}
+
+function rr(x,y,w,h,r,fc2,sc,lw=2) {
+  ctx.beginPath();
+  ctx.moveTo(x+r,y); ctx.lineTo(x+w-r,y); ctx.quadraticCurveTo(x+w,y,x+w,y+r);
+  ctx.lineTo(x+w,y+h-r); ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  ctx.lineTo(x+r,y+h); ctx.quadraticCurveTo(x,y+h,x,y+h-r);
+  ctx.lineTo(x,y+r); ctx.quadraticCurveTo(x,y,x+r,y); ctx.closePath();
+  if(fc2){ctx.fillStyle=fc2;ctx.fill();}
+  if(sc){ctx.strokeStyle=sc;ctx.lineWidth=lw;ctx.stroke();}
+}
+
+function clamp(v,a,b){ return Math.max(a,Math.min(b,v)); }
+function lerp(a,b,t){ return a+(b-a)*t; }
+function dist(x1,y1,x2,y2){ return Math.hypot(x2-x1,y2-y1); }
+function rnd(a,b){ return a+Math.random()*(b-a); }
+
+// ============================================================
+// 6. COLOR THEME (worldDarkness-driven)
+// ============================================================
+function skyC()  { const d=GS.dark/100; return `rgb(${~~lerp(130,48,d)},${~~lerp(190,60,d)},${~~lerp(220,90,d)})`; }
+function grassC(){ const d=GS.dark/100; return `rgb(${~~lerp(88,36,d)},${~~lerp(148,58,d)},${~~lerp(60,40,d)})`; }
+function pathC() { const d=GS.dark/100; return `rgb(${~~lerp(200,90,d)},${~~lerp(165,90,d)},${~~lerp(110,90,d)})`; }
+function stoneC(){ const d=GS.dark/100; return `rgb(${~~lerp(120,55,d)},${~~lerp(112,52,d)},${~~lerp(100,48,d)})`; }
+function darkBonus(){ return 1 + GS.dark * 0.007; }
+
+// ============================================================
+// 7. PIXEL-ART SPRITES
+// ============================================================
+// Draw a pilgrim-style character at (cx,cy) = foot center
+function drawPilgrim(cx,cy,tunic,hair,scale=1,weapon=false,glow=false){
+  const s=scale;
+  if(glow){ ctx.shadowColor='#ffff80'; ctx.shadowBlur=12; }
+  const legs=[tunic, '#4a3820'];
+  // Left leg
+  fr(cx-6*s, cy-10*s,  5*s, 10*s, legs[1]);
+  // Right leg
+  fr(cx+1*s, cy-10*s,  5*s, 10*s, legs[1]);
+  // Body (tunic)
+  fr(cx-7*s, cy-22*s, 14*s, 13*s, tunic);
+  // Left arm
+  fr(cx-10*s,cy-21*s,  3*s, 10*s, tunic);
+  // Right arm
+  fr(cx+7*s, cy-21*s,  3*s, 10*s, tunic);
+  // Weapon (right hand)
+  if(weapon){
+    fr(cx+8*s, cy-32*s, 3*s, 18*s, '#ccccee');
+    fr(cx+5*s, cy-26*s, 9*s,  3*s, '#8888aa');
+  }
+  // Head
+  fr(cx-5*s, cy-30*s, 10*s,  9*s, '#e8c890');
+  // Hair / hat brim
+  fr(cx-5*s, cy-30*s, 10*s,  3*s, hair);
+  // Eyes
+  fr(cx-3*s, cy-26*s,  2*s,  2*s, '#222');
+  fr(cx+1*s, cy-26*s,  2*s,  2*s, '#222');
+  // Burden visual at high burden
+  if(!glow && GS.burden > 60){
+    ctx.fillStyle=`rgba(100,20,20,${(GS.burden-60)/120})`;
+    fc(cx, cy-15*s, 18*s, '');
+    ctx.fill();
+  }
+  ctx.shadowBlur=0;
+}
+
+// Generic NPC
+function drawNPC(cx,cy,tunic,hair,scale=1){
+  drawPilgrim(cx,cy,tunic,hair,scale,false,false);
+}
+
+// Smaller enemy
+function drawEnemy(cx,cy,r,col,phase=1){
+  const ac=phase>=2?'#ff2020':'#881010';
+  fc(cx,cy,r,col);
+  fc(cx,cy-r*0.5,r*0.45,'#7a1515');
+  fr(cx-r*0.3,cy-r*0.75,r*0.25,r*0.25,ac);
+  fr(cx+r*0.1,cy-r*0.75,r*0.25,r*0.25,ac);
+  // spiky
+  for(let i=0;i<4;i++){
+    const a=i*(Math.PI/2)+Math.PI/4;
+    ctx.fillStyle=col;
+    ctx.beginPath();
+    ctx.moveTo(cx+Math.cos(a)*r,cy+Math.sin(a)*r);
+    ctx.lineTo(cx+Math.cos(a+0.3)*(r*0.65),cy+Math.sin(a+0.3)*(r*0.65));
+    ctx.lineTo(cx+Math.cos(a-0.3)*(r*0.65),cy+Math.sin(a-0.3)*(r*0.65));
+    ctx.closePath(); ctx.fill();
+  }
+}
+
+// Apollyon boss sprite
+function drawApollyonSprite(bx,by,bw,bh,phase,frame){
+  const col  = '#120608';
+  const eyes = phase>=3?'#ff1010':phase>=2?'#cc1818':'#881010';
+  const glow = phase>=3?30:phase>=2?15:6;
+  // Wings
+  ctx.fillStyle='#1a0408';
+  ctx.beginPath(); ctx.moveTo(bx+bw*0.5,by+bh*0.4);
+  ctx.lineTo(bx-bw*0.5,by+bh*0.05); ctx.lineTo(bx-bw*0.1,by+bh*0.85); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(bx+bw*0.5,by+bh*0.4);
+  ctx.lineTo(bx+bw*1.5,by+bh*0.05); ctx.lineTo(bx+bw*1.1,by+bh*0.85); ctx.closePath(); ctx.fill();
+  // Wing veins
+  ctx.strokeStyle='rgba(80,10,10,0.7)'; ctx.lineWidth=1.5;
+  for(let i=1;i<=3;i++){
+    ctx.beginPath(); ctx.moveTo(bx+bw*0.5,by+bh*0.4);
+    ctx.lineTo(bx-bw*0.5+i*(bw*0.15),by+bh*0.05+i*(bh*0.27)); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(bx+bw*0.5,by+bh*0.4);
+    ctx.lineTo(bx+bw*0.5+i*(bw*0.32),by+bh*0.05+i*(bh*0.27)); ctx.stroke();
+  }
+  // Body
+  fr(bx+bw*0.15,by+bh*0.28,bw*0.7,bh*0.55,col);
+  // Chest plate
+  fr(bx+bw*0.22,by+bh*0.35,bw*0.56,bh*0.28,'#200808');
+  // Head
+  fr(bx+bw*0.18,by,bw*0.64,bh*0.3,col);
+  // Horns
+  ctx.fillStyle='#280a0a';
+  for(let s of[-1,1]){
+    ctx.beginPath();
+    ctx.moveTo(bx+bw*0.5+s*bw*0.18,by);
+    ctx.lineTo(bx+bw*0.5+s*bw*0.28,by-bh*0.18);
+    ctx.lineTo(bx+bw*0.5+s*bw*0.24,by); ctx.fill();
+  }
+  // Eyes glow
+  ctx.shadowColor=eyes; ctx.shadowBlur=glow;
+  fr(bx+bw*0.28,by+bh*0.08,bw*0.14,bh*0.08,eyes);
+  fr(bx+bw*0.58,by+bh*0.08,bw*0.14,bh*0.08,eyes);
+  ctx.shadowBlur=0;
+  // Teeth
+  for(let i=0;i<5;i++) fr(bx+bw*0.28+i*bw*0.09,by+bh*0.22,bw*0.05,bh*0.06,'#e8d8c0');
+  // Claws
+  fr(bx+bw*0.06,by+bh*0.74,bw*0.16,bh*0.08,'#1a0606');
+  fr(bx+bw*0.78,by+bh*0.74,bw*0.16,bh*0.08,'#1a0606');
+  // Phase 2/3 body glow
+  if(phase>=2){
+    ctx.shadowColor=eyes; ctx.shadowBlur=phase*8;
+    fr(bx+bw*0.15,by+bh*0.28,bw*0.7,bh*0.55,col); ctx.shadowBlur=0;
+  }
+}
+
+// Cross (hill scene)
+function drawCrossSprite(cx,cy,size,glow){
+  if(glow>0){
+    const g=ctx.createRadialGradient(cx,cy,4,cx,cy,size*2.5);
+    g.addColorStop(0,`rgba(255,255,200,${glow*0.7})`);
+    g.addColorStop(1,'rgba(255,255,200,0)');
+    ctx.fillStyle=g; ctx.fillRect(cx-size*2.5,cy-size*2.5,size*5,size*5);
+  }
+  ctx.shadowColor='#ffffcc'; ctx.shadowBlur=glow>0?30:0;
+  fr(cx-4,cy-size,8,size*1.8,'#fff');
+  fr(cx-size*0.7,cy-size*0.5,size*1.4,8,'#fff');
+  ctx.shadowBlur=0;
+}
+
+// ============================================================
+// 8. PARTICLES
+// ============================================================
+const PARTS = [];
+function spawnParts(x,y,col,n=8,spd=3){
+  for(let i=0;i<n;i++){
+    const a=rnd(0,Math.PI*2), sp=rnd(0.5,spd);
+    PARTS.push({x,y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,life:rnd(20,55),max:55,r:rnd(2,5),col});
+  }
+}
+function updParts(){
+  for(let i=PARTS.length-1;i>=0;i--){
+    const p=PARTS[i]; p.x+=p.vx; p.y+=p.vy; p.vy+=0.08; p.life--;
+    if(p.life<=0) PARTS.splice(i,1);
+  }
+}
+function drawParts(){
+  for(const p of PARTS){
+    ctx.globalAlpha=p.life/p.max;
+    fc(p.x,p.y,p.r,p.col);
+  }
+  ctx.globalAlpha=1;
+}
+
+// ============================================================
+// 9. TRANSITIONS
+// ============================================================
+const TR = { active:false, alpha:0, dir:'out', next:null };
+
+function fadeToScene(name){
+  if(TR.active) return;
+  TR.active=true; TR.dir='out'; TR.alpha=0; TR.next=name;
+}
+function updTR(){
+  if(!TR.active) return;
+  if(TR.dir==='out'){
+    TR.alpha=Math.min(TR.alpha+0.045,1);
+    if(TR.alpha>=1){ TR.dir='in'; changeScene(TR.next); }
+  } else {
+    TR.alpha=Math.max(TR.alpha-0.03,0);
+    if(TR.alpha<=0) TR.active=false;
+  }
+}
+function drawTR(){
+  if(!TR.active||TR.alpha<=0) return;
+  fr(0,0,CW,CH,`rgba(0,0,0,${TR.alpha})`);
+}
+
+// ============================================================
+// 10. DIALOGUE SYSTEM
+// ============================================================
+let DLG = null;
+/*
+DLG = {
+  speaker:string, col:hex,
+  text:string,
+  choices:[{label,eff,next}]|null,
+  next:string|null,
+  onDone:fn|null
+}
+*/
+const DLGS = {};
+
+function startDlg(id){
+  const d=DLGS[id]; if(!d) return;
+  DLG={...d, _id:id};
+}
+function advDlg(idx){
+  if(!DLG) return;
+  if(DLG.choices){
+    const c=DLG.choices[idx]; if(!c) return;
+    const od=DLG.onDone;
+    if(c.eff) c.eff();
+    if(c.next) startDlg(c.next);
+    else { DLG=null; if(od) od(); }
+  } else {
+    const od=DLG.onDone, nx=DLG.next;
+    DLG=null;
+    if(nx) startDlg(nx);
+    else if(od) od();
+  }
+}
+
+// Dialogue box renderer
+const DLG_X=20, DLG_W=CW-40, DLG_H=155, DLG_Y=PY2-DLG_H;
+
+function drawDlg(){
+  if(!DLG) return;
+  rr(DLG_X,DLG_Y,DLG_W,DLG_H,8,'rgba(6,4,2,0.96)','#7a6030',2);
+  // Portrait circle
+  fc(DLG_X+36,DLG_Y+36,22,DLG.col||'#8a5030');
+  fc(DLG_X+36,DLG_Y+26,13,'#e8c890');
+  fr(DLG_X+23,DLG_Y+13,26,14,DLG.col||'#8a5030');
+  // Speaker name
+  ft(DLG.speaker,DLG_X+70,DLG_Y+22,'#c8a040',14,undefined,true);
+  if(DLG.choices){
+    // Short text, then choices below
+    wt(DLG.text,DLG_X+70,DLG_Y+40,DLG_W-90,'#e8dcc0',12,16);
+    const startY=DLG_Y+90;
+    for(let i=0;i<DLG.choices.length;i++){
+      const ch=DLG.choices[i];
+      const cy=startY+i*26;
+      const hov=inR(MX,MY,DLG_X+68,cy-2,DLG_W-80,22);
+      rr(DLG_X+68,cy-2,DLG_W-80,22,4,hov?'rgba(90,68,18,0.9)':'rgba(22,16,6,0.8)',hov?'#c8a040':'#5a4020');
+      ft(`[${i+1}] ${ch.label}`,DLG_X+76,cy+14,'#e8dcc0',11);
+      if(MC&&hov){ advDlg(i); break; }
+      if(jp(String(i+1))){ advDlg(i); break; }
+    }
+    ft('Click or [1/2/3]',DLG_X+DLG_W-8,DLG_Y+DLG_H-6,'#5a4820',9,'right');
+  } else {
+    wt(DLG.text,DLG_X+70,DLG_Y+40,DLG_W-90,'#e8dcc0',12,18);
+    ft('[Space / Click to continue]',DLG_X+DLG_W-8,DLG_Y+DLG_H-6,'#5a4820',9,'right');
+    if(MC&&inR(MX,MY,DLG_X,DLG_Y,DLG_W,DLG_H)) advDlg(0);
+    if(jp(' ')) advDlg(0);
+  }
+}
+
+// ============================================================
+// 11. ALL DIALOGUE CONTENT
+// ============================================================
+function buildDlgs(){
+
+  // ----- EVANGELIST -----
+  DLGS['ev1']={
+    speaker:'Evangelist', col:'#c89040',
+    text:'Do you see the destruction this city is headed for? I know you feel it — that weight you carry. There is a way out. A narrow gate, in that direction. Go there.',
+    choices:[
+      {label:'I feel it. I will go.',       eff:()=>{ GS.flags.metEvangelist=true; }, next:'ev2'},
+      {label:'You sound like a madman.',    eff:()=>{ chBurden(8); chDark(5); },     next:'ev3'},
+    ]
+  };
+  DLGS['ev2']={
+    speaker:'Evangelist', col:'#c89040',
+    text:'Good. Keep going no matter who calls you back. The Keeper at the gate will know what to do. Do not stop.',
+    next:null,
+    onDone:()=>{ markNPCDone('evangelist'); }
+  };
+  DLGS['ev3']={
+    speaker:'Evangelist', col:'#c89040',
+    text:'The weight on your back will not let you rest forever. When you are ready — the gate still stands.',
+    next:null,
+    onDone:()=>{ /* player can try again */ }
+  };
+
+  // ----- OBSTINATE -----
+  DLGS['obs1']={
+    speaker:'Obstinate', col:'#7a4820',
+    text:'Come back! You are throwing everything away over a story. Everything you need is here — your home, your family, your life.',
+    choices:[
+      {label:'My mind is made up. I will not come back.',   eff:()=>{ chBurden(-5); }, next:'obs2'},
+      {label:'...Perhaps I am being hasty.',                eff:()=>{ chBurden(12); chDark(8); }, next:'obs3'},
+    ]
+  };
+  DLGS['obs2']={
+    speaker:'Obstinate', col:'#7a4820',
+    text:'Then you are a fool. Do not expect us to carry you when you come crawling home.',
+    next:null, onDone:()=>{ markNPCDone('obstinate'); }
+  };
+  DLGS['obs3']={
+    speaker:'Obstinate', col:'#7a4820',
+    text:'See? There is sense in you yet. Come, let us go home.',
+    choices:[
+      {label:'No — I must keep going. I am sorry.',    eff:()=>{ chBurden(5); },  next:'obs2'},
+      {label:'You are right. I will turn back.',       eff:()=>{ chBurden(25); chDark(15); markNPCDone('obstinate'); fadeToScene('cod'); }, next:null},
+    ]
+  };
+
+  // ----- PLIABLE -----
+  DLGS['pli1']={
+    speaker:'Pliable', col:'#7a7838',
+    text:'Tell me about this place you are going — what does a man find there?',
+    choices:[
+      {label:'Life without end. Joy that nothing here can give you.',  eff:()=>{ chBurden(-5); }, next:'pli2'},
+      {label:'I am not sure exactly. But I must go.',                  eff:()=>{},                next:'pli2'},
+    ]
+  };
+  DLGS['pli2']={
+    speaker:'Pliable', col:'#7a7838',
+    text:'Then let us go together, and be quick about it!',
+    next:null, onDone:()=>{ markNPCDone('pliable'); }
+  };
+
+  // ----- HELP (Slough) -----
+  DLGS['hlp1']={
+    speaker:'Help', col:'#408040',
+    text:'Give me your hand. I know this path — there are stepping stones just here, beneath the surface. You fell off them. Let me guide you.',
+    choices:[
+      {label:'Please — I can barely move under this weight.',   eff:()=>{ chBurden(-15); chDark(-8); GS.flags.sloughHelped=true; }, next:'hlp2'},
+      {label:'I will manage on my own.',                        eff:()=>{ chDark(5); }, next:'hlp3'},
+    ]
+  };
+  DLGS['hlp2']={
+    speaker:'Help', col:'#408040',
+    text:'There is no shame in being helped out of this place. Many drown here who could have taken the hand. The path is ahead — keep going.',
+    next:null, onDone:()=>{ markNPCDone('help'); SV.sloughClear=true; }
+  };
+  DLGS['hlp3']={
+    speaker:'Help', col:'#408040',
+    text:'The stepping stones run east through the mire. Keep your footing and do not wallow.',
+    next:null, onDone:()=>{ markNPCDone('help'); }
+  };
+
+  // ----- WORLDLY WISEMAN -----
+  DLGS['ww1']={
+    speaker:'Mr. Worldly Wiseman', col:'#908030',
+    text:'That burden on your back — I know a man who can take it off cleanly and without all this difficulty. His name is Legality. He lives in the village of Morality, just up that mountain path. Much safer than this gate business.',
+    choices:[
+      {label:'Where is this village? I am so tired.',                  eff:()=>{ chBurden(20); chDark(30); GS.flags.followedWW=true; }, next:'ww_follow'},
+      {label:'I was told to go to the gate, not a village.',           eff:()=>{ chBurden(-5); }, next:'ww_resist'},
+      {label:'Who told you about my burden?',                          eff:()=>{}, next:'ww_probe'},
+    ]
+  };
+  DLGS['ww_follow']={
+    speaker:'Mr. Worldly Wiseman', col:'#908030',
+    text:'Excellent. Just up that left path, through the hills. Far more comfortable. The gate is a narrow, dangerous thing. Legality is civilised.',
+    next:null,
+    onDone:()=>{
+      markNPCDone('wiseman');
+      SV.wwAttempt=true;
+      setTimeout(()=>{ if(GS.scene==='wwf') startDlg('ww_mountain'); },600);
+    }
+  };
+  DLGS['ww_mountain']={
+    speaker:'Narrator', col:'#999988',
+    text:'You walked toward the mountain. As you drew close, the ground began to tremble. Fire and smoke rolled from the cliffs above. The burden on your back doubled in weight. You turned back, shaking.',
+    next:null, onDone:()=>{ SV.wwPathClosed=true; }
+  };
+  DLGS['ww_resist']={
+    speaker:'Mr. Worldly Wiseman', col:'#908030',
+    text:'The gate is guarded and hard to find. Men have been lost trying. Morality is pleasant, settled, and close.',
+    choices:[
+      {label:'I keep to the path I was given.',      eff:()=>{ chBurden(-5); },                                        next:null},
+      {label:'A pleasant path does sound better…',  eff:()=>{ chBurden(15); chDark(20); GS.flags.followedWW=true; }, next:'ww_follow'},
+    ]
+  };
+  DLGS['ww_probe']={
+    speaker:'Mr. Worldly Wiseman', col:'#908030',
+    text:'It is written all over you — your posture, your pace, the slope of your back. I have seen a thousand like you. Let an expert help.',
+    choices:[
+      {label:'I will think on it. Good day.',        eff:()=>{}, next:null},
+      {label:'Perhaps you are right…',              eff:()=>{ chBurden(10); chDark(15); GS.flags.followedWW=true; }, next:'ww_follow'},
+    ]
+  };
+
+  // ----- GOOD-WILL (Wicket Gate) -----
+  DLGS['gw1']={
+    speaker:'Good-Will', col:'#508050',
+    text:'I saw you coming from a long way off. Welcome — this gate is for anyone who knocks. Come in.',
+    choices:[
+      {label:'I came a long way. I almost took another road.',  eff:()=>{ chDark(-5); }, next:'gw2'},
+      {label:'Evangelist told me to come here.',               eff:()=>{ chBurden(-10); }, next:'gw2'},
+    ]
+  };
+  DLGS['gw2']={
+    speaker:'Good-Will', col:'#508050',
+    text:'You are on the right path now. There is a place not far ahead — a hill, and a cross on it. You will know it when you see it. Keep going.',
+    next:null,
+    onDone:()=>{ GS.flags.wicketPassed=true; markNPCDone('goodwill'); }
+  };
+
+  // ----- CROSS (narrator lines, no NPC) -----
+  // Handled by cross scene state machine
+
+  // ----- FAITHFUL -----
+  DLGS['fa1']={
+    speaker:'Faithful', col:'#60a050',
+    text:'I heard you were ahead of me on the road. I am glad you are still walking. This valley is dark and I have heard something terrible holds it. Shall we walk together?',
+    choices:[
+      {label:'Yes — gladly. I have been alone too long.',        eff:()=>{ joinFaithful(); chBurden(-10); },  next:'fa2'},
+      {label:'I move faster alone. But thank you.',             eff:()=>{ leaveFaithful(); chBurden(25); chDark(8); }, next:'fa_abandon'},
+    ]
+  };
+  DLGS['fa2']={
+    speaker:'Faithful', col:'#60a050',
+    text:'Good. Something is up ahead — I can feel it. Apollyon. He claims this valley as his kingdom. He will challenge anyone who tries to pass. Stay sharp.',
+    next:null, onDone:()=>{ markNPCDone('faithful'); }
+  };
+  DLGS['fa_abandon']={
+    speaker:'Narrator', col:'#999988',
+    text:'"You told yourself it was easier alone. The road ahead felt colder."',
+    next:null, onDone:()=>{ markNPCDone('faithful'); }
+  };
+
+  // ----- APOLLYON INTRO -----
+  DLGS['apl1']={
+    speaker:'Apollyon', col:'#cc2020',
+    text:'I know you. You were born in my country — you lived under my rule. And now you run to serve another king? Your service belongs to me.',
+    choices:[
+      {label:'I belonged to the Prince of the Celestial Country. I have left your service.',   eff:()=>{ chBurden(-10); }, next:'apl2a'},
+      {label:'What do you want from me?',                                                       eff:()=>{ chBurden(5); },  next:'apl2b'},
+    ]
+  };
+  DLGS['apl2a']={
+    speaker:'Apollyon', col:'#cc2020',
+    text:'Then I swear by my power — you will go no further. Prepare yourself, pilgrim.',
+    next:null, onDone:()=>{ SV.battleGo=true; }
+  };
+  DLGS['apl2b']={
+    speaker:'Apollyon', col:'#cc2020',
+    text:'Return to the city. Lay down this burden you have scraped off your back. It was not truly gone — only hidden. Come back and I will let you live.',
+    choices:[
+      {label:'No. I will not go back.',       eff:()=>{ chBurden(-5); }, next:'apl2a'},
+      {label:'I am so tired of fighting…',   eff:()=>{ chBurden(15); }, next:'apl2a'},
+    ]
+  };
+
+  // ----- APOLLYON TAUNTS (displayed mid-fight as narration) -----
+  // Stored as array, drawn as overlay text
+
+  // ----- SWORD FOUND -----
+  DLGS['sword']={
+    speaker:'Narrator', col:'#aaaacc',
+    text:'In the silence after the battle, you found a sword lying in the valley grass — ancient, unworn, and exactly the right weight. You did not question where it came from.',
+    next:null, onDone:null
+  };
+
+  // ----- VICTORY -----
+  DLGS['victory']={
+    speaker:'Narrator', col:'#c8b060',
+    text:'The enemy fell. The road ahead was clear — clearer than you had ever seen it. You did not look back.',
+    next:null, onDone:()=>{ setTimeout(()=>fadeToScene('heaven'),1200); }
+  };
+}
+
+// ============================================================
+// 12. SCENE MECHANICS
+// ============================================================
+function chBurden(d){
+  GS.burden=clamp(GS.burden+d,0,100);
+}
+function chDark(d){
+  GS.dark=clamp(GS.dark+d,0,100);
+}
+function chGuilt(d){
+  GS.guilt=clamp(GS.guilt+d,0,100);
+}
+
+function joinFaithful(){
+  GS.comp={name:'Faithful',hp:50,maxHp:50,combatBonus:10};
+  GS.flags.faithfulJoined=true;
+}
+function leaveFaithful(){
+  GS.comp=null;
+  GS.flags.faithfulLeft=true;
+  chGuilt(25);
+  spawnParts(PL.x,PL.y,'#cc4444',6);
+}
+
+// ============================================================
+// 13. NPC SYSTEM
+// ============================================================
+let NPCS = [];
+let SV   = {};   // scene-specific vars
+
+function mkNPC(id,x,y,name,dlgId,tunic,hair){
+  return {id,x,y,name,dlgId,tunic,hair,done:false,nearby:false};
+}
+function markNPCDone(id){
+  const n=NPCS.find(n=>n.id===id); if(n) n.done=true;
+}
+function checkNPCTalk(){
+  if(DLG) return;
+  for(const n of NPCS){
+    n.nearby=!n.done&&dist(PL.x,PL.y,n.x,n.y)<50;
+  }
+  for(const n of NPCS){
+    if(n.nearby&&(jp('e')||jp('E')||jp(' ')||jp('Enter'))){
+      if(n.dlgId) startDlg(n.dlgId);
+      break;
+    }
+  }
+}
+function drawNPCs(){
+  for(const n of NPCS){
+    if(n.hidden) continue;
+    const alpha=n.done?0.45:1;
+    ctx.globalAlpha=alpha;
+    drawNPC(n.x,n.y,n.tunic,n.hair,0.95);
+    ctx.globalAlpha=1;
+    ft(n.name,n.x,n.y-36,'#e8d890',10,'center');
+    if(n.nearby&&!n.done) ft('[E] Talk',n.x,n.y-50,'#c8a040',9,'center');
+  }
+}
+
+// ============================================================
+// 14. ENEMIES
+// ============================================================
+let ENEMS = [];
+
+function mkEnemy(x,y,type='doubt'){
+  const cfg={
+    doubt:  {r:14,hp:35, maxHp:35, spd:0.9,dmg:8, col:'#5a1818'},
+    despair:{r:18,hp:55, maxHp:55, spd:0.65,dmg:14,col:'#30185a'},
+    pride:  {r:16,hp:45, maxHp:45, spd:1.1,dmg:10,col:'#5a2808'},
+  };
+  const c=cfg[type]||cfg.doubt;
+  ENEMS.push({x,y,type,...c,vx:0,vy:0,atkCd:0,phase:1});
+}
+function updEnems(){
+  for(let i=ENEMS.length-1;i>=0;i--){
+    const e=ENEMS[i];
+    if(e.hp<=0){ spawnParts(e.x,e.y,'#aa2020',8); ENEMS.splice(i,1); continue; }
+    const dx=PL.x-e.x, dy=PL.y-e.y, d=Math.hypot(dx,dy)||1;
+    const spd=e.spd*darkBonus();
+    e.x+=dx/d*spd; e.y+=dy/d*spd;
+    e.x=clamp(e.x,20,CW-20); e.y=clamp(e.y,PY1+10,PY2-10);
+    e.atkCd=Math.max(0,e.atkCd-1);
+    if(d<e.r+12&&e.atkCd<=0&&PL.invFrames<=0){
+      PL.hp-=e.dmg; PL.invFrames=50;
+      spawnParts(PL.x,PL.y,'#cc3333',5);
+      e.atkCd=70;
+    }
+  }
+}
+function drawEnems(){
+  for(const e of ENEMS){
+    drawEnemy(e.x,e.y,e.r,e.col);
+    const bx=e.x-e.r*1.2, by=e.y-e.r-12, bw=e.r*2.4;
+    fr(bx,by,bw,5,'#441111');
+    fr(bx,by,bw*(e.hp/e.maxHp),5,'#cc2222');
+    sr(bx,by,bw,5,'#220808',1);
+  }
+}
+function plAttkEnems(){
+  if(PL.atkCd>0) return;
+  PL.atkCd=22; PL.atkFlash=12;
+  const atk=plAtk();
+  for(const e of ENEMS){ if(dist(PL.x,PL.y,e.x,e.y)<55){ e.hp-=atk; spawnParts(e.x,e.y,'#ff8888',4); } }
+  if(APL){ const cx=APL.x+APL.w/2,cy=APL.y+APL.h/2; if(dist(PL.x,PL.y,cx,cy)<90){ APL.hp-=atk; spawnParts(cx,cy,'#ff4444',6); } }
+}
+function plPray(){
+  if(PL.prayCd>0) return;
+  PL.prayCd=280; PL.prayAura=60;
+  chBurden(-5);
+  const fd=GS.stats.faith*3;
+  for(const e of ENEMS){ if(dist(PL.x,PL.y,e.x,e.y)<85) e.hp-=fd; }
+  if(APL){ const cx=APL.x+APL.w/2,cy=APL.y+APL.h/2; if(dist(PL.x,PL.y,cx,cy)<100) APL.hp-=fd; }
+  spawnParts(PL.x,PL.y,'#8888ff',12,2);
+}
+
+// ============================================================
+// 15. PROJECTILES
+// ============================================================
+let PROJS = [];
+
+function fireAt(sx,sy,tx,ty,spread=0){
+  const base=Math.atan2(ty-sy,tx-sx)+spread;
+  const spd=3.5+GS.dark*0.018;
+  PROJS.push({x:sx,y:sy,vx:Math.cos(base)*spd,vy:Math.sin(base)*spd,r:5,dmg:12,life:200});
+}
+function updProjs(){
+  for(let i=PROJS.length-1;i>=0;i--){
+    const p=PROJS[i]; p.x+=p.vx; p.y+=p.vy; p.life--;
+    if(p.life<=0||p.x<0||p.x>CW||p.y<PY1||p.y>PY2){ PROJS.splice(i,1); continue; }
+    if(dist(p.x,p.y,PL.x,PL.y)<p.r+10&&PL.invFrames<=0){
+      PL.hp-=p.dmg; PL.invFrames=35;
+      spawnParts(p.x,p.y,'#cc3333',4);
+      // Scroll risk: 15% chance if fleeing (phase2+)
+      if(GS.inv.includes('scroll')&&Math.random()<0.15&&APL&&APL.phase>=2&&!GS.flags.scrollLost){
+        GS.flags.scrollLost=true; chBurden(15);
+        spawnParts(p.x,p.y,'#d4c070',5);
+        setTimeout(()=>{ GS.flags.scrollLost=false; GS.inv.push('scroll'); },8000); // recover after 8s
+        GS.inv=GS.inv.filter(i=>i!=='scroll');
+      }
+      PROJS.splice(i,1);
+    }
+  }
+}
+function drawProjs(){
+  for(const p of PROJS){
+    ctx.shadowColor='#ff6020'; ctx.shadowBlur=8;
+    fc(p.x,p.y,p.r,'#ff6020');
+    fc(p.x,p.y,p.r*0.5,'#ffaa40');
+    ctx.shadowBlur=0;
+  }
+}
+
+// ============================================================
+// 16. APOLLYON BOSS
+// ============================================================
+let APL=null;
+const APL_TAUNTS=[
+  '"Your burden was never truly gone."',
+  '"You don\'t deserve that scroll."',
+  '"Who told you that you were free?"',
+  '"Look at how far you still have to go."',
+  '"You will fall here, as you always do."',
+  '"No one is coming to help you."',
+];
+let APL_TAUNT={text:null,alpha:0,timer:0};
+
+function initApl(){
+  const abandoned=GS.flags.faithfulLeft;
+  APL={
+    x:CW/2-55, y:PY1+40,
+    w:110, h:110,
+    hp:300, maxHp:300,
+    phase:1,
+    vx:1.8, vy:0,
+    atkCd:0, dartCd:0, healCd:0,
+    p3thresh: abandoned?0.50:0.33,
+    dartRate: abandoned?50:80,
+  };
+}
+function updApl(){
+  if(!APL) return;
+  const pct=APL.hp/APL.maxHp;
+  APL.phase=pct<=APL.p3thresh?3:pct<=0.65?2:1;
+
+  // Passive heal if dark>60
+  if(GS.dark>60){ APL.healCd++; if(APL.healCd>=60){ APL.hp=Math.min(APL.hp+2,APL.maxHp); APL.healCd=0; } }
+
+  const cx=APL.x+APL.w/2, cy=APL.y+APL.h/2;
+
+  if(APL.phase===1){
+    // Charge toward player
+    const dx=PL.x-cx, dy=PL.y-cy, d=Math.hypot(dx,dy)||1;
+    const spd=1.1*darkBonus();
+    APL.x+=dx/d*spd; APL.y+=dy/d*spd;
+    APL.x=clamp(APL.x,20,CW-APL.w-20);
+    APL.y=clamp(APL.y,PY1+10,PY1+180);
+    if(d<APL.w*0.55&&PL.invFrames<=0){
+      PL.hp-=18; PL.invFrames=60; spawnParts(PL.x,PL.y,'#cc3333',7);
+    }
+  } else {
+    // Strafe
+    APL.x+=APL.vx*(APL.phase===3?1.7:1.0);
+    if(APL.x<20||APL.x>CW-APL.w-20) APL.vx*=-1;
+    if(APL.phase===3){
+      APL.y+=APL.vy; if(APL.vy===0) APL.vy=0.6;
+      if(APL.y<PY1+10||APL.y>PY1+200) APL.vy*=-1;
+    }
+    APL.dartCd++;
+    const rate=APL.phase===3?Math.floor(APL.dartRate*0.45):APL.dartRate;
+    if(APL.dartCd>=rate){
+      APL.dartCd=0;
+      fireAt(cx,cy+APL.h*0.5,PL.x,PL.y);
+      if(APL.phase===3){
+        fireAt(cx,cy+APL.h*0.5,PL.x,PL.y, 0.22);
+        fireAt(cx,cy+APL.h*0.5,PL.x,PL.y,-0.22);
+      }
+    }
+    // Melee if close
+    if(dist(PL.x,PL.y,cx,cy)<65&&PL.invFrames<=0){ PL.hp-=10; PL.invFrames=45; spawnParts(PL.x,PL.y,'#cc3333',5); }
+  }
+
+  // Taunts in phase 3
+  if(APL.phase===3){
+    APL_TAUNT.timer++;
+    if(APL_TAUNT.timer>200&&APL_TAUNT.alpha<=0){
+      APL_TAUNT.timer=0;
+      APL_TAUNT.text=APL_TAUNTS[~~(Math.random()*APL_TAUNTS.length)];
+      APL_TAUNT.alpha=1;
+    }
+    if(APL_TAUNT.alpha>0) APL_TAUNT.alpha=Math.max(0,APL_TAUNT.alpha-0.004);
+  }
+
+  if(APL.hp<=0){
+    spawnParts(cx,cy,'#c8a040',30);
+    spawnParts(cx,cy,'#ff4444',20);
+    APL=null; PROJS=[];
+    GS.flags.apollyonDefeated=true;
+    SV.bossWon=true;
+    setTimeout(()=>{ if(GS.scene==='apl') startDlg('victory'); },1000);
+  }
+}
+function drawApl(){
+  if(!APL) return;
+  drawApollyonSprite(APL.x,APL.y,APL.w,APL.h,APL.phase,FRAME);
+  // HP bar
+  const bx=APL.x+APL.w*0.05, by=APL.y-20, bw=APL.w*0.9, bh=10;
+  const bc=APL.phase===3?'#ff2020':APL.phase===2?'#cc2020':'#881010';
+  fr(bx,by,bw,bh,'#2a0606'); fr(bx,by,bw*(APL.hp/APL.maxHp),bh,bc); sr(bx,by,bw,bh,'#440808',1);
+  ft('APOLLYON',APL.x+APL.w/2,by-4,'#cc6060',10,'center');
+  // Taunt
+  if(APL_TAUNT.alpha>0){
+    ctx.globalAlpha=APL_TAUNT.alpha;
+    ft(APL_TAUNT.text,CW/2,PY1+18,'#cc4040',13,'center');
+    ctx.globalAlpha=1;
+  }
+}
+
+// ============================================================
+// 17. PLAYER UPDATE
+// ============================================================
+function updPlayer(){
+  if(DLG) return;
+  let vx=0, vy=0;
+  const spd=plSpeed();
+  if(K['ArrowLeft'] ||K['a']||K['A']) { vx=-spd; PL.facing='left';  }
+  if(K['ArrowRight']||K['d']||K['D']) { vx= spd; PL.facing='right'; }
+  if(K['ArrowUp']   ||K['w']||K['W']) { vy=-spd; PL.facing='up';    }
+  if(K['ArrowDown'] ||K['s']||K['S']) { vy= spd; PL.facing='down';  }
+
+  // Slough slow
+  if(GS.scene==='sod'&&!SV.sloughClear){
+    const onPath=inR(PL.x-7,PL.y-24,SV.pathX||380,PY1,50,PH);
+    if(!onPath){ vx*=0.35; vy*=0.35; if(FRAME%90===0){ chBurden(2); chDark(1); } }
+  }
+
+  PL.x+=vx; PL.y+=vy;
+  PL.x=clamp(PL.x,10,CW-10);
+  PL.y=clamp(PL.y,PY1+16,PY2-10);
+
+  PL.atkCd=Math.max(0,PL.atkCd-1);
+  PL.prayCd=Math.max(0,PL.prayCd-1);
+  PL.invFrames=Math.max(0,PL.invFrames-1);
+  PL.atkFlash=Math.max(0,PL.atkFlash-1);
+  PL.prayAura=Math.max(0,PL.prayAura-1);
+
+  if(jp(' ')&&!DLG&&(GS.scene==='voh'||GS.scene==='apl')) plAttkEnems();
+  if(jp('p')||jp('P'))                                      plPray();
+
+  if(PL.hp<=0&&!GS.scene.match(/^(heaven|hell|cc)$/)){
+    PL.hp=0; fadeToScene('hell');
+  }
+}
+
+function drawPlayer(){
+  const hasSword=GS.inv.includes('sword');
+  const flash=PL.invFrames>0&&Math.floor(FRAME/4)%2===0;
+  if(flash) ctx.globalAlpha=0.45;
+  if(PL.prayAura>0){
+    ctx.shadowColor='#8888ff'; ctx.shadowBlur=Math.min(PL.prayAura,20);
+  }
+  if(PL.atkFlash>0){
+    ctx.shadowColor='#ffcc44'; ctx.shadowBlur=14;
+  }
+  drawPilgrim(PL.x,PL.y,'#3a6aa0','#4a3010',1,hasSword);
+  ctx.shadowBlur=0; ctx.globalAlpha=1;
+  // Attack arc
+  if(PL.atkFlash>0){
+    ctx.strokeStyle=`rgba(255,200,80,${PL.atkFlash/12})`;
+    ctx.lineWidth=3; ctx.beginPath(); ctx.arc(PL.x,PL.y-12,30,0,Math.PI*2); ctx.stroke();
+  }
+  // Companion follows
+  if(GS.comp){
+    const fx=PL.x+22+Math.sin(FRAME*0.04)*4, fy=PL.y+4;
+    drawPilgrim(fx,fy,'#3a7040','#604820',0.88);
+    ft(GS.comp.name,fx,fy-38,'#a0cc90',9,'center');
+  }
+}
+
+// ============================================================
+// 18. HUD RENDERER
+// ============================================================
+function drawHUD(){
+  // ---- TOP HUD ----
+  fr(0,0,CW,HUD_T,'rgba(6,4,2,0.92)');
+  sr(0,0,CW,HUD_T,'#3a2e18',1);
+
+  // Player name + class
+  ft(GS.name,10,20,'#f0e6c0',15,'left',true);
+  ft(BKGS[GS.bg].label,10,38,'#c0943a',11);
+
+  // Burden bar (center)
+  const bx=CW/2-130, by=8, bw=260, bh=20;
+  ft('BURDEN OF SIN',CW/2,by+10,'#cc5555',10,'center',true);
+  fr(bx,by+14,bw,10,'#2a0808');
+  const bpct=GS.burden/100;
+  const bcol=GS.burden>75?'#cc1a1a':GS.burden>50?'#cc6622':GS.burden>25?'#cc9922':'#22aa44';
+  fr(bx,by+14,bw*bpct,10,bcol);
+  sr(bx,by+14,bw,10,'#4a0a0a',1);
+  ft(`${Math.round(GS.burden)}`,CW/2,by+22,'rgba(255,220,220,0.7)',8,'center');
+
+  // Compass (top right)
+  drawCompassHUD(CW-46,30,20);
+
+  // Player HP
+  ft('HP',CW-160,18,'#88cc88',9);
+  fr(CW-144,8,100,10,'#0d2010');
+  fr(CW-144,8,100*(PL.hp/PL.maxHp),10,'#33cc44');
+  sr(CW-144,8,100,10,'#1a4020',1);
+  ft(`${PL.hp}/${PL.maxHp}`,CW-92,17,'#88cc88',8,'center');
+
+  // ---- BOTTOM HUD ----
+  fr(0,PY2,CW,HUD_B,'rgba(6,4,2,0.92)');
+  sr(0,PY2,CW,HUD_B,'#3a2e18',1);
+
+  // Inventory (left)
+  ft('INVENTORY',8,PY2+14,'#7a6838',9);
+  drawInvSlot(8,  PY2+18,'compass','Compass');
+  drawInvSlot(82, PY2+18,'scroll', 'Scroll');
+  drawInvSlot(156,PY2+18,'sword',  'Sword');
+
+  // Stats (center)
+  const sx=240, sy=PY2+16;
+  ft(`Faith: ${GS.stats.faith}`,  sx,    sy,   '#7a8aff',10);
+  ft(`Courage: ${GS.stats.courage}`,sx,    sy+14,'#ff8a7a',10);
+  ft(`Wisdom: ${GS.stats.wisdom}`, sx+110,sy,   '#7affcc',10);
+  ft(`Humility: ${GS.stats.humility}`,sx+110,sy+14,'#ffcc7a',10);
+  ft(`Darkness: ${Math.round(GS.dark)}`,sx,sy+28,'#9988cc',10);
+  if(GS.guilt>0) ft(`Guilt: ${GS.guilt}`,sx+110,sy+28,'#cc8888',10);
+
+  // Companion (right)
+  if(GS.comp){
+    const cx=CW-168, cy=PY2+12;
+    rr(cx,cy,160,HUD_B-16,4,'rgba(12,22,10,0.9)','#3a5030');
+    drawNPC(cx+22,cy+62,'#3a7040','#604820',0.75);
+    ft(GS.comp.name,cx+42,cy+18,'#88cc88',12,'left',true);
+    fr(cx+42,cy+26,100,8,'#0d2010');
+    fr(cx+42,cy+26,100*(GS.comp.hp/GS.comp.maxHp),8,'#44cc66');
+    sr(cx+42,cy+26,100,8,'#1a4020',1);
+    ft(`${GS.comp.hp}/${GS.comp.maxHp}`,cx+92,cy+24,'#88cc88',8,'center');
+    ft('+10 ATK',cx+42,cy+40,'#668855',9);
+  }
+
+  // Controls reminder (when no dialogue)
+  if(!DLG&&(GS.scene==='voh'||GS.scene==='apl')){
+    ft('SPACE: Attack  P: Pray  WASD: Move',CW/2,PY2+50,'#6a6050',10,'center');
+  }
+}
+
+function drawInvSlot(x,y,item,label){
+  const has=GS.inv.includes(item);
+  rr(x,y,66,HUD_B-22,4,has?'rgba(28,22,8,0.9)':'rgba(10,8,4,0.7)',has?'#6a5020':'#2a2010');
+  if(has){
+    drawItemIcon(x+33,y+28,item);
+    ft(label,x+33,y+52,'#c0943a',9,'center');
+  } else {
+    ft(label,x+33,y+30,'#2a2010',9,'center');
+  }
+}
+
+function drawItemIcon(cx,cy,item){
+  switch(item){
+    case 'compass':
+      fc(cx,cy,12,GS.compassClear?'rgba(20,14,4,0.9)':'rgba(16,16,16,0.9)');
+      ctx.strokeStyle=GS.compassClear?'#c0943a':'#7a7a7a'; ctx.lineWidth=1.5;
+      ctx.beginPath(); ctx.arc(cx,cy,12,0,Math.PI*2); ctx.stroke();
+      if(GS.compassClear){
+        ctx.strokeStyle='#cc3333'; ctx.lineWidth=2;
+        ctx.beginPath(); ctx.moveTo(cx,cy+7); ctx.lineTo(cx,cy-9); ctx.stroke();
+        ctx.strokeStyle='#aaaaaa'; ctx.lineWidth=1;
+        ctx.beginPath(); ctx.moveTo(cx-6,cy); ctx.lineTo(cx+6,cy); ctx.stroke();
+        fc(cx,cy,2,'#c0943a');
+      } else {
+        const a=FRAME*0.04;
+        ctx.strokeStyle='rgba(160,140,80,0.6)'; ctx.lineWidth=1.5;
+        ctx.beginPath(); ctx.moveTo(cx+Math.cos(a)*8,cy+Math.sin(a)*8); ctx.lineTo(cx-Math.cos(a)*8,cy-Math.sin(a)*8); ctx.stroke();
+        ft('?',cx,cy+4,'#666655',9,'center');
+      }
+      break;
+    case 'scroll':
+      fr(cx-7,cy-9,14,18,'#d4c070');
+      fr(cx-9,cy-11,4,22,'#a08840');
+      fr(cx+5,cy-11,4,22,'#a08840');
+      ft('✦',cx,cy+4,'#7a5820',9,'center');
+      break;
+    case 'sword':
+      fr(cx-2,cy-13,4,22,'#ccccee');
+      fr(cx-7,cy+4,14,3,'#8888aa');
+      fr(cx-2,cy+7,4,8,'#8a5020');
+      ctx.strokeStyle='#aaaabb'; ctx.lineWidth=1;
+      ctx.beginPath(); ctx.moveTo(cx-2,cy-13); ctx.lineTo(cx,cy-17); ctx.lineTo(cx+2,cy-13); ctx.stroke();
+      break;
+  }
+}
+
+function drawCompassHUD(cx,cy,r){
+  const cl=GS.compassClear;
+  fc(cx,cy,r,cl?'rgba(18,12,4,0.95)':'rgba(14,12,10,0.95)');
+  ctx.strokeStyle=cl?'#c0943a':'#5a5040'; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.arc(cx,cy,r,0,Math.PI*2); ctx.stroke();
+  if(!cl){
+    // Spinning blurry
+    const a=FRAME*0.028;
+    ctx.save(); ctx.translate(cx,cy); ctx.rotate(a);
+    ctx.strokeStyle='rgba(140,120,60,0.55)'; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.moveTo(0,-r*0.7); ctx.lineTo(0,r*0.7); ctx.stroke();
+    ctx.restore();
+    ctx.save(); ctx.translate(cx,cy); ctx.rotate(a+Math.PI*0.5);
+    ctx.strokeStyle='rgba(100,90,50,0.35)'; ctx.lineWidth=1.5;
+    ctx.beginPath(); ctx.moveTo(0,-r*0.55); ctx.lineTo(0,r*0.55); ctx.stroke();
+    ctx.restore();
+    ft('?',cx,cy+4,'#5a5040',8,'center');
+    // Vague directions text near compass
+    if(FRAME%180<90) ft('→?',cx+r+4,cy,'#5a5040',8,'left');
+  } else {
+    ctx.shadowColor='#c0943a'; ctx.shadowBlur=8;
+    ctx.strokeStyle='#cc3333'; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.moveTo(cx,cy+r*0.6); ctx.lineTo(cx,cy-r*0.8); ctx.stroke();
+    ctx.strokeStyle='#555'; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.moveTo(cx-r*0.5,cy); ctx.lineTo(cx+r*0.5,cy); ctx.stroke();
+    fc(cx,cy,2.5,'#c0943a');
+    ctx.shadowBlur=0;
+    ft('N',cx,cy-r-3,'#9a8040',7,'center');
+  }
+}
+
+// ============================================================
+// 19. SCENE EXIT SYSTEM
+// ============================================================
+let EXIT=null; // {x,y,w,h,to,cond}
+function chkExit(){
+  if(!EXIT||DLG||TR.active) return;
+  if(EXIT.cond&&!EXIT.cond()) return;
+  if(inR(PL.x,PL.y,EXIT.x,EXIT.y,EXIT.w,EXIT.h)) fadeToScene(EXIT.to);
+}
+function drawExit(){
+  if(!EXIT) return;
+  const ok=!EXIT.cond||EXIT.cond();
+  if(ok){
+    ctx.fillStyle='rgba(200,180,100,0.12)';
+    ctx.fillRect(EXIT.x,EXIT.y,EXIT.w,EXIT.h);
+    ft('Exit →',EXIT.x+EXIT.w/2,EXIT.y+EXIT.h/2,'#c0943a',10,'center');
+  } else if(EXIT.hint){
+    ft(EXIT.hint,EXIT.x+EXIT.w/2,EXIT.y+EXIT.h+10,'#cc7a30',9,'center');
+  }
+}
+
+// ============================================================
+// 20. COLLISION RECTS (per scene)
+// ============================================================
+let WALLS=[];
+function collideWalls(){
+  for(const w of WALLS){
+    const pr={x:PL.x-7,y:PL.y-24,w:14,h:24};
+    if(rectsOverlap(pr,w)){
+      // Push player out
+      const ox=Math.min(pr.x+pr.w,w.x+w.w)-Math.max(pr.x,w.x);
+      const oy=Math.min(pr.y+pr.h,w.y+w.h)-Math.max(pr.y,w.y);
+      if(ox<oy) PL.x+= pr.x<w.x ? -ox : ox;
+      else       PL.y+= pr.y<w.y ? -oy : oy;
+    }
+  }
+}
+function rectsOverlap(a,b){
+  return a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;
+}
+
+// ============================================================
+// 21. SCENES — BACKGROUNDS
+// ============================================================
+
+// --- CITY OF DESTRUCTION ---
+function bgCOD(){
+  const sky=skyC(), gr=grassC(), st=stoneC(), pa=pathC();
+  fr(0,PY1,CW,PH,sky);
+  // Ground
+  fr(0,PY1+180,CW,PH-180,gr);
+  // Stone plaza
+  fr(0,PY1+180,CW,60,st);
+  // Path east
+  fr(0,PY1+210,CW,36,pa);
+  // ---- Buildings left cluster ----
+  const bldL=[
+    {x:10,y:PY1+30,w:110,h:160},
+    {x:130,y:PY1+55,w:80,h:135},
+    {x:10,y:PY1+195,w:70,h:30},
+  ];
+  for(const b of bldL) drawBuilding(b.x,b.y,b.w,b.h);
+  // ---- Buildings right cluster ----
+  const bldR=[
+    {x:600,y:PY1+25,w:130,h:165},
+    {x:700,y:PY1+50,w:100,h:140},
+    {x:630,y:PY1+195,w:60,h:30},
+  ];
+  for(const b of bldR) drawBuilding(b.x,b.y,b.w,b.h);
+  // Smoke
+  for(let i=0;i<4;i++){
+    const sx=40+i*100, sy=PY1+30;
+    ctx.fillStyle=`rgba(100,90,80,${0.12+i*0.04+Math.sin(FRAME*0.01+i)*0.03})`;
+    for(let j=0;j<5;j++) fc(sx+Math.sin(FRAME*0.008+j*1.1)*5,sy-j*16,8+j*3,'');
+    ctx.fill();
+  }
+  // Gate hint at far right
+  fr(768,PY1+170,20,80,'#8a7a6a');
+  ft('Gate →',748,PY1+168,'#c0943a',10,'right');
+  // HUD strip protection line
+  fr(0,PY1,CW,2,stoneC());
+  // Dark vignette at high darkness
+  if(GS.dark>30){
+    const g=ctx.createRadialGradient(CW/2,PY1+PH/2,120,CW/2,PY1+PH/2,420);
+    g.addColorStop(0,'rgba(0,0,0,0)'); g.addColorStop(1,`rgba(0,0,0,${GS.dark*0.004})`);
+    ctx.fillStyle=g; ctx.fillRect(0,PY1,CW,PH);
+  }
+}
+
+function drawBuilding(x,y,w,h){
+  const d=GS.dark/100;
+  const bc=`rgb(${~~lerp(120,50,d)},${~~lerp(108,46,d)},${~~lerp(94,40,d)})`;
+  fr(x,y,w,h,bc);
+  // Roof
+  ctx.fillStyle=`rgb(${~~lerp(70,30,d)},${~~lerp(58,26,d)},${~~lerp(50,22,d)})`;
+  ctx.beginPath(); ctx.moveTo(x-4,y); ctx.lineTo(x+w+4,y); ctx.lineTo(x+w/2,y-20); ctx.closePath(); ctx.fill();
+  // Windows (warm glow)
+  for(let i=0;i<Math.floor(w/36);i++){
+    const wx=x+8+i*36, wy=y+12;
+    fr(wx,wy,20,22,`rgba(${~~lerp(180,80,d)},${~~lerp(140,60,d)},${~~lerp(40,20,d)},0.9)`);
+    sr(wx,wy,20,22,'#3a2808',1);
+  }
+  // Door
+  fr(x+w/2-9,y+h-28,18,28,`rgb(${~~lerp(60,25,d)},${~~lerp(42,18,d)},${~~lerp(28,12,d)})`);
+}
+
+// --- SLOUGH OF DESPOND ---
+function bgSOD(){
+  fr(0,PY1,CW,PH,'#2e3a28');
+  // Murky pools
+  const d=GS.dark/100;
+  const pools=[
+    {x:0,  y:PY1+30, w:180,h:200},{x:190,y:PY1+40, w:160,h:180},
+    {x:470,y:PY1+20, w:200,h:210},{x:640,y:PY1+50, w:160,h:170},
+    {x:80, y:PY1+240,w:240,h:150},{x:410,y:PY1+250,w:300,h:140},
+    {x:0,  y:PY1+390,w:380,h:80}, {x:430,y:PY1+380,w:370,h:90},
+  ];
+  for(const p of pools){
+    fr(p.x,p.y,p.w,p.h,`rgb(${~~lerp(28,12,d)},${~~lerp(44,18,d)},${~~lerp(60,28,d)})`);
+    // Surface shimmer
+    for(let i=0;i<3;i++){
+      ctx.fillStyle=`rgba(50,80,100,0.2)`;
+      fc(p.x+p.w*0.2+i*p.w*0.3,p.y+p.h*0.5+Math.sin(FRAME*0.012+i+p.x)*6,4+i,'');
+      ctx.fill();
+    }
+  }
+  // Safe ground banks
+  fr(350,PY1,70,PH,'#4a5a38');
+  // Stepping stones path
+  const stones=[[365,PY1+50],[375,PY1+100],[360,PY1+150],[380,PY1+200],
+                [365,PY1+260],[375,PY1+310],[360,PY1+360],[375,PY1+405]];
+  for(const [sx,sy] of stones){
+    fr(sx-18,sy-12,36,24,'#5a6040');
+    sr(sx-18,sy-12,36,24,'#3a4028',1);
+  }
+  // Reeds
+  for(let i=0;i<18;i++){
+    const rx=50+Math.sin(i*41.3)*140+i*22, ry=PY1+60+Math.cos(i*29.7)*100;
+    ctx.strokeStyle='#4a5838'; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.moveTo(rx,ry+22); ctx.lineTo(rx+Math.sin(i)*4,ry); ctx.stroke();
+    fr(rx-2,ry,5,10,'#3a4828');
+  }
+  // Path to exit
+  fr(330,PY2-50,140,50,pathC());
+  ft('→ Forward',CW/2,PY2-15,'#a0a860',10,'center');
+  ft('Slough of Despond',CW/2,PY1+20,'#6a7a58',12,'center');
+}
+
+// --- WORLDLY WISEMAN FORK ---
+function bgWWF(){
+  fr(0,PY1,CW,PH,skyC());
+  fr(0,PY1+160,CW,PH-160,grassC());
+  // Main path (east)
+  fr(0,PY1+195,CW,45,pathC());
+  // Left mountain path
+  ctx.fillStyle=pathC();
+  ctx.beginPath(); ctx.moveTo(0,PY1+195); ctx.lineTo(240,PY1+195); ctx.lineTo(0,PY1+80); ctx.lineTo(0,PY1+125); ctx.closePath(); ctx.fill();
+  // Mountains
+  const d=GS.dark/100;
+  const mc=`rgb(${~~lerp(88,44,d)},${~~lerp(80,38,d)},${~~lerp(68,32,d)})`;
+  const ms=[{x:0,y:PY1+50,w:160,p:PY1-10},{x:100,y:PY1+80,w:180,p:PY1+10},{x:220,y:PY1+90,w:140,p:PY1+30}];
+  for(const m of ms){
+    ctx.fillStyle=mc;
+    ctx.beginPath(); ctx.moveTo(m.x,m.y); ctx.lineTo(m.x+m.w/2,m.p); ctx.lineTo(m.x+m.w,m.y); ctx.closePath(); ctx.fill();
+    // Snow caps
+    ctx.fillStyle='rgba(200,200,210,0.5)';
+    ctx.beginPath(); ctx.moveTo(m.x+m.w/2-12,m.p+30); ctx.lineTo(m.x+m.w/2,m.p); ctx.lineTo(m.x+m.w/2+12,m.p+30); ctx.closePath(); ctx.fill();
+  }
+  // Fire on mountain if WW followed
+  if(SV.wwAttempt||GS.flags.followedWW){
+    ctx.fillStyle=`rgba(255,80,20,${0.2+Math.sin(FRAME*0.08)*0.1})`;
+    for(let i=0;i<3;i++) fc(80+i*30,PY1+30-i*8,8+i*4,''); ctx.fill();
+  }
+  // Signpost at fork
+  const fx=250, fy=PY1+175;
+  ctx.strokeStyle='#5a3a18'; ctx.lineWidth=3;
+  ctx.beginPath(); ctx.moveTo(fx,fy+10); ctx.lineTo(fx,fy+50); ctx.stroke();
+  fr(fx-50,fy-5,110,22,'#7a5a28'); ft('← Morality',fx,fy+12,'#c8b060',10,'center');
+  fr(fx+10,fy+18,80,20,'#5a7a40'); ft('Gate →',fx+50,fy+32,'#e0f0e0',10,'center');
+  // Gate silhouette at right
+  fr(740,PY1+140,30,80,'#8a7a6a'); fr(720,PY1+148,14,72,'#7a6a5a'); fr(756,PY1+148,14,72,'#7a6a5a');
+  ft('Gate',752,PY1+138,'#aaa898',10,'center');
+}
+
+// --- WICKET GATE ---
+function bgWG(){
+  fr(0,PY1,CW,PH,skyC());
+  fr(0,PY1+140,CW,PH-140,grassC());
+  fr(0,PY1+195,CW,45,pathC());
+  // Wall
+  fr(0,PY1+120,CW,35,stoneC());
+  fr(0,PY1+120,CW,4,'rgba(0,0,0,0.3)');
+  // Gate opening (center)
+  const gx=CW/2-60, gy=PY1+50, gw=120, gh=110;
+  // Pillars
+  fr(gx,gy,20,gh,stoneC());
+  fr(gx+gw-20,gy,20,gh,stoneC());
+  // Arch
+  ctx.fillStyle=stoneC();
+  ctx.beginPath(); ctx.arc(gx+gw/2,gy+10,gw/2,Math.PI,0); ctx.lineTo(gx+gw,gy+10); ctx.lineTo(gx,gy+10); ctx.closePath(); ctx.fill();
+  // Gate opening (warm light)
+  const grd=ctx.createRadialGradient(gx+gw/2,gy+55,8,gx+gw/2,gy+55,75);
+  grd.addColorStop(0,'rgba(255,210,100,0.35)'); grd.addColorStop(1,'rgba(255,210,100,0)');
+  ctx.fillStyle=grd; ctx.fillRect(gx-40,gy-10,gw+80,gh+40);
+  fr(gx+20,gy+10,gw-40,gh-10,'#100c06');
+  // Inscription above gate
+  fr(gx-85,gy-4,gw+170,18,'rgba(10,8,4,0.8)');
+  ft('"Knock, and it shall be opened"',gx+gw/2,gy+10,'#c0943a',9,'center');
+  // Wall extends
+  fr(0,PY1+120,gx,35,stoneC()); fr(gx+gw,PY1+120,CW-gx-gw,35,stoneC());
+  // Good-Will lamp
+  ctx.shadowColor='#c8a030'; ctx.shadowBlur=16;
+  fr(gx+gw/2-2,gy+5,4,10,'#c0943a');
+  fc(gx+gw/2,gy+20,8,'#c8a040');
+  ctx.shadowBlur=0;
+}
+
+// --- THE CROSS ---
+function bgCROSS(t){
+  // Sky transitions warm→blazing white
+  const r=~~lerp(80,240,t), g=~~lerp(90,225,t), b=~~lerp(120,245,t);
+  fr(0,PY1,CW,PH,`rgb(${r},${g},${b})`);
+  // Hill
+  const hillY=PY1+200-t*50;
+  ctx.fillStyle=`rgb(${~~lerp(70,110,t)},${~~lerp(120,185,t)},${~~lerp(55,90,t)})`;
+  ctx.beginPath(); ctx.ellipse(CW/2,hillY+80,260,95,0,0,Math.PI); ctx.fill();
+  // Path up hill
+  fr(CW/2-24,hillY,48,PH,''); // clear
+  ctx.fillStyle=pathC();
+  ctx.beginPath(); ctx.moveTo(CW/2-24,PY2); ctx.lineTo(CW/2+24,PY2); ctx.lineTo(CW/2+14,hillY); ctx.lineTo(CW/2-14,hillY); ctx.closePath(); ctx.fill();
+  // Cross
+  if(t>0.1) drawCrossSprite(CW/2,hillY-20,44,clamp((t-0.1)/0.4,0,1)*40);
+  // Light rays at high t
+  if(t>0.5){
+    ctx.strokeStyle=`rgba(255,255,180,${(t-0.5)*0.6})`; ctx.lineWidth=2;
+    for(let i=0;i<10;i++){
+      const a=(-Math.PI/2)+(i-4.5)*0.22;
+      ctx.beginPath(); ctx.moveTo(CW/2,hillY-18); ctx.lineTo(CW/2+Math.cos(a)*500,hillY-18+Math.sin(a)*500); ctx.stroke();
+    }
+  }
+}
+
+// --- VALLEY OF HUMILIATION ---
+function bgVOH(){
+  fr(0,PY1,CW,PH,skyC());
+  // Valley walls (dark cliffs)
+  const d=GS.dark/100;
+  const wc=`rgb(${~~lerp(58,28,d)},${~~lerp(50,24,d)},${~~lerp(44,20,d)})`;
+  ctx.fillStyle=wc;
+  ctx.beginPath(); ctx.moveTo(0,PY1); ctx.lineTo(0,PY2); ctx.lineTo(160,PY2); ctx.lineTo(120,PY1+40); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(CW,PY1); ctx.lineTo(CW,PY2); ctx.lineTo(CW-160,PY2); ctx.lineTo(CW-120,PY1+40); ctx.closePath(); ctx.fill();
+  // Valley floor
+  fr(140,PY1+40,CW-280,PH-40,grassC());
+  fr(CW/2-30,PY1+40,60,PH-40,pathC());
+  // Rocks
+  for(let i=0;i<6;i++){
+    const rx=180+i*72, ry=PY1+60+Math.sin(i*2.9)*40;
+    fr(rx,ry,22+i*3,14+i*2,`rgb(${~~lerp(70,35,d)},${~~lerp(60,30,d)},${~~lerp(52,26,d)})`);
+  }
+  // Fog
+  ctx.fillStyle=`rgba(${~~lerp(60,20,d)},${~~lerp(68,28,d)},${~~lerp(80,36,d)},${0.06+d*0.18})`;
+  for(let y=PY1;y<PY2;y+=24){ ctx.fillRect(0,y,CW,10); }
+  ft('Valley of Humiliation',CW/2,PY1+22,'#8899aa',12,'center');
+}
+
+// --- APOLLYON ARENA ---
+function bgAPL(){
+  fr(0,PY1,CW,PH,'#080306');
+  // Lava cracks
+  const lc=[
+    [[80,PY1+80],[130,PY1+130],[100,PY1+200]],
+    [[620,PY1+60],[670,PY1+120],[640,PY1+210]],
+    [[280,PY1+320],[360,PY1+360],[420,PY1+310]],
+    [[160,PY1+390],[220,PY1+415],[190,PY1+440]],
+    [[560,PY1+380],[620,PY1+410],[590,PY1+440]],
+  ];
+  for(const pts of lc){
+    const d=GS.dark/100;
+    ctx.strokeStyle=`rgba(${~~lerp(180,220,d)},${~~lerp(60,80,d)},10,${0.35+d*0.35})`; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.moveTo(...pts[0]);
+    for(let i=1;i<pts.length;i++) ctx.lineTo(...pts[i]); ctx.stroke();
+  }
+  // Arena ring
+  ctx.strokeStyle=`rgba(120,40,20,0.5)`; ctx.lineWidth=3;
+  ctx.beginPath(); ctx.arc(CW/2,PY1+PH/2,220,0,Math.PI*2); ctx.stroke();
+  // Ember particles (static decorative)
+  for(let i=0;i<10;i++){
+    const ex=CW/2+Math.cos(i*0.7+FRAME*0.008)*195;
+    const ey=PY1+PH/2+Math.sin(i*1.1+FRAME*0.01)*170;
+    fc(ex,ey,2,`rgba(255,${~~lerp(80,160,Math.sin(FRAME*0.02+i)*0.5+0.5)},10,0.7)`);
+  }
+}
+
+// ============================================================
+// 22. SCENE INITS
+// ============================================================
+function initCOD(){
+  GS.scene='cod';
+  NPCS=[
+    mkNPC('evangelist',220,PY1+155,'Evangelist','ev1','#8a7048','#3a2808'),
+    mkNPC('obstinate', 80, PY1+200,'Obstinate', 'obs1','#7a4020','#2a1808'),
+    mkNPC('pliable',  130, PY1+225,'Pliable',   'pli1','#6a6828','#3a3010'),
+  ];
+  ENEMS=[]; PROJS=[]; WALLS=[];
+  // Building collision blocks
+  WALLS=[
+    {x:10,y:PY1+30,w:110,h:160},{x:130,y:PY1+55,w:80,h:135},
+    {x:600,y:PY1+25,w:130,h:165},{x:700,y:PY1+50,w:100,h:140},
+  ];
+  PL.x=60; PL.y=PY1+220;
+  EXIT={x:780,y:PY1+150,w:20,h:110,to:'sod',cond:()=>GS.flags.metEvangelist,hint:'Speak with Evangelist first'};
+  SV={};
+}
+
+function initSOD(){
+  GS.scene='sod';
+  NPCS=[mkNPC('help',390,PY1+145,'Help','hlp1','#408040','#202820')];
+  ENEMS=[]; PROJS=[]; WALLS=[];
+  PL.x=CW/2; PL.y=PY1+40;
+  SV={sloughClear:false, pathX:358};
+  EXIT={x:310,y:PY2-55,w:180,h:50,to:'wwf'};
+}
+
+function initWWF(){
+  GS.scene='wwf';
+  NPCS=[mkNPC('wiseman',210,PY1+182,'Mr. Worldly Wiseman','ww1','#908028','#504010')];
+  ENEMS=[]; PROJS=[]; WALLS=[];
+  PL.x=60; PL.y=PY1+215;
+  SV={wwAttempt:false,wwPathClosed:false};
+  EXIT={x:760,y:PY1+150,w:40,h:90,to:'wg'};
+}
+
+function initWG(){
+  GS.scene='wg';
+  NPCS=[mkNPC('goodwill',CW/2,PY1+165,'Good-Will','gw1','#408040','#204020')];
+  ENEMS=[]; PROJS=[]; WALLS=[];
+  PL.x=80; PL.y=PY1+220;
+  SV={};
+  EXIT={x:CW/2-40,y:PY1+80,w:80,h:60,to:'cross',cond:()=>GS.flags.wicketPassed,hint:'Speak with Good-Will at the gate'};
+}
+
+function initCROSS(){
+  GS.scene='cross';
+  NPCS=[]; ENEMS=[]; PROJS=[]; WALLS=[];
+  PL.x=CW/2; PL.y=PY2-40;
+  SV={phase:0,t:0,lineIdx:0,done:false,lines:CROSS_LINES};
+  EXIT=null;
+}
+
+function initVOH(){
+  GS.scene='voh';
+  NPCS=[mkNPC('faithful',CW/2+70,PY2-70,'Faithful','fa1','#3a7040','#5a4020')];
+  ENEMS=[]; PROJS=[]; WALLS=[];
+  PL.x=CW/2; PL.y=PY2-40;
+  SV={enemyTimer:180,enemiesSpawned:false,allDead:false,wave:0};
+  EXIT={x:CW/2-35,y:PY1+40,w:70,h:50,to:'apl',cond:()=>SV.allDead};
+}
+
+function initAPL(){
+  GS.scene='apl';
+  NPCS=[]; ENEMS=[]; PROJS=[]; WALLS=[];
+  if(!GS.inv.includes('sword')){ GS.inv.push('sword'); GS.flags.swordGot=true; }
+  PL.x=CW/2; PL.y=PY2-50;
+  APL=null;
+  SV={battleGo:false,bossWon:false,introDone:false};
+  APL_TAUNT.text=null; APL_TAUNT.alpha=0; APL_TAUNT.timer=0;
+  EXIT=null;
+  setTimeout(()=>{ if(GS.scene==='apl') startDlg('apl1'); },800);
+}
+
+// ============================================================
+// 23. CROSS SCENE STATE MACHINE
+// ============================================================
+const CROSS_LINES=[
+  {text:'You crested the hill. And there it was.',                                           special:false},
+  {text:'A cross. Simple. Ancient. Set in stone.',                                           special:false},
+  {text:'You had carried the weight so long you had forgotten what you felt like without it.',special:false},
+  {text:'But as you stood there, looking at it —',                                           special:false},
+  {text:'the straps loosened.',                                                               special:'burden'},
+  {text:'The burden rolled down the hill and was gone. You searched for the grief of it, and found none.',special:'clear'},
+  {text:'...',                                                                                special:false},
+  {text:'A scroll appeared in your hands. You did not question it.',                          special:'scroll'},
+  {text:'Something in you that had been spinning finally went still.',                        special:'compass'},
+  {text:'"Press forward. The road is clear now."',                                            special:false},
+];
+
+function updCROSS(){
+  SV.t=clamp(SV.t+0.005,0,1);
+  if(SV.phase===0){
+    if(PL.y<PY1+200&&!SV.done) SV.phase=1;
+  }
+  if(SV.phase===1&&!SV.done){
+    if((jp(' ')||jp('Enter')||MC)){
+      MC=false;
+      const line=SV.lines[SV.lineIdx];
+      // Apply special effects
+      if(line&&line.special==='burden'){ GS.burden=clamp(GS.burden,0,80); spawnParts(CW/2,PY1+200,'#aa2020',10); }
+      if(line&&line.special==='clear'){  GS.burden=0; spawnParts(CW/2,PY1+160,'#ffcc44',20); }
+      if(line&&line.special==='scroll'){ if(!GS.inv.includes('scroll')) GS.inv.push('scroll'); spawnParts(CW/2,PY1+180,'#d4c070',15); }
+      if(line&&line.special==='compass'){ GS.saved=true; GS.compassClear=true; GS.flags.crossDone=true; spawnParts(CW/2,PY1+170,'#c0943a',18); }
+      SV.lineIdx++;
+      if(SV.lineIdx>=SV.lines.length){
+        SV.done=true;
+        setTimeout(()=>fadeToScene('voh'),1200);
+      }
+    }
+  }
+}
+
+function renderCROSS(){
+  const t=SV.t||0;
+  bgCROSS(t);
+  // Player walking up
+  if(SV.phase===0) drawPlayer();
+  drawParts();
+  if(SV.phase===1){
+    const lineData=SV.lines[SV.lineIdx]||null;
+    // Text box
+    rr(30,PY2-175,CW-60,165,8,'rgba(4,3,2,0.94)','#5a4020',2);
+    if(lineData){
+      const isSpecial=lineData.special&&lineData.special!==false;
+      const col=lineData.text==='...'?'#5a5040':isSpecial?'#c0943a':'#e8dcc0';
+      wt(lineData.text,CW/2-(CW-100)/2+30,PY2-140,(CW-120),col,14,22);
+    }
+    ft(`[${SV.lineIdx}/${SV.lines.length}]`,CW-34,PY2-10,'#4a3820',9,'right');
+    ft('[Space] Continue',CW/2,PY2-10,'#7a6030',9,'center');
+    // Walk instruction before starting
+  } else {
+    ft('Walk to the cross.',CW/2,PY2-10,'#7a6838',10,'center');
+    ft('WASD / Arrow Keys',CW/2,PY2-24,'#4a4030',9,'center');
+  }
+  drawHUD(); drawTR();
+}
+
+// ============================================================
+// 24. VALLEY UPDATE (enemy waves)
+// ============================================================
+function updVOH(){
+  if(SV.allDead) return;
+  if(!SV.enemiesSpawned&&NPCS.find(n=>n.id==='faithful')?.done){
+    SV.enemyTimer--;
+    if(SV.enemyTimer<=0){
+      SV.enemiesSpawned=true;
+      mkEnemy(200,PY1+120,'doubt');
+      mkEnemy(560,PY1+100,'doubt');
+      mkEnemy(380,PY1+200,'despair');
+    }
+  }
+  if(SV.enemiesSpawned&&ENEMS.length===0&&!SV.allDead){
+    SV.allDead=true;
+    if(!GS.inv.includes('sword')){ GS.inv.push('sword'); GS.flags.swordGot=true; spawnParts(CW/2,PY1+200,'#aaaacc',20); startDlg('sword'); }
+    spawnParts(CW/2,PY1+200,'#c8a040',15);
+  }
+}
+
+// ============================================================
+// 25. APOLLYON UPDATE
+// ============================================================
+function updAPL(){
+  if(SV.battleGo&&!SV.bossWon){
+    if(!APL) initApl();
+    updApl();
+    updProjs();
+  }
+}
+
+// ============================================================
+// 26. ENDING SCREENS
+// ============================================================
+let END_T=0;
+
+function renderHeaven(){
+  END_T=Math.min(END_T+0.006,1);
+  const t=END_T;
+  // Golden sky
+  fr(0,0,CW,CH,`rgb(${~~lerp(180,255,t)},${~~lerp(175,238,t)},${~~lerp(120,175,t)})`);
+  // Clouds
+  ctx.fillStyle=`rgba(255,255,255,${t*0.85})`;
+  for(let i=0;i<6;i++) fc(60+i*130+Math.sin(i)*20,80+Math.cos(i*0.7)*25,40+i*8,''); ctx.fill();
+  // Road
+  fr(CW/2-28,CH/2,56,CH,'#c8b088');
+  // Distant hill
+  const hy=CH*0.62;
+  ctx.fillStyle=`rgba(${~~lerp(100,150,t)},${~~lerp(170,210,t)},${~~lerp(80,120,t)},${t})`;
+  ctx.beginPath(); ctx.ellipse(CW/2,hy+80,300,110,0,0,Math.PI); ctx.fill();
+  // City walls
+  ctx.fillStyle=`rgba(255,248,220,${t})`;
+  fr(CW/2-110,hy-55,220,75,'');ctx.fill();
+  fr(CW/2-110,hy-55,220,75,`rgba(255,248,220,${t})`);
+  // Towers
+  for(let i=0;i<5;i++){
+    const tx=CW/2-90+i*46;
+    fr(tx,hy-80-(i%2)*18,24,68+(i%2)*18,`rgba(255,245,210,${t})`);
+    ctx.fillStyle=`rgba(255,220,80,${t})`;
+    ctx.beginPath(); ctx.moveTo(tx,hy-80-(i%2)*18); ctx.lineTo(tx+12,hy-102-(i%2)*18); ctx.lineTo(tx+24,hy-80-(i%2)*18); ctx.closePath(); ctx.fill();
+  }
+  // Light rays
+  ctx.strokeStyle=`rgba(255,255,180,${t*0.35})`; ctx.lineWidth=3;
+  for(let i=0;i<8;i++){
+    const a=(-Math.PI/2)+(i-3.5)*0.26;
+    ctx.beginPath(); ctx.moveTo(CW/2,hy-80); ctx.lineTo(CW/2+Math.cos(a)*600,hy-80+Math.sin(a)*600); ctx.stroke();
+  }
+  // Narration
+  ctx.globalAlpha=clamp((t-0.3)/0.4,0,1);
+  wt('"The enemy fell. The road ahead was clear — clearer than you had ever seen it.',80,CH-130,640,'#4a3010',14,22);
+  wt('You did not look back."',80,CH-108,640,'#4a3010',14,22);
+  ft('To be continued…',CW/2,CH-64,'#8a6020',18,'center',true);
+  ctx.globalAlpha=1;
+  // Play Again button
+  const bx=CW/2-90,by=CH-42;
+  const bhov=inR(MX,MY,bx,by,180,34);
+  rr(bx,by,180,34,6,bhov?'rgba(80,64,16,0.96)':'rgba(40,32,8,0.9)',bhov?'#c0943a':'#6a5018');
+  ft('Play Again',CW/2,by+22,bhov?'#f8eecc':'#d8c898',15,'center',true);
+  if(MC&&bhov) resetGame();
+  drawTR();
+}
+
+function renderHell(){
+  END_T=Math.min(END_T+0.005,1);
+  const t=END_T;
+  fr(0,0,CW,CH,`rgb(${~~lerp(18,5,t)},${~~lerp(8,2,t)},${~~lerp(12,4,t)})`);
+  // Apollyon silhouette
+  ctx.globalAlpha=clamp(t,0,0.9);
+  drawApollyonSprite(CW/2-80,CH/2-160,160,160,3,0);
+  ctx.globalAlpha=1;
+  // Fallen pilgrim
+  ctx.globalAlpha=clamp((t-0.2)/0.5,0,1);
+  fr(CW/2-10,CH-80,12,22,'#4a3828');
+  fr(CW/2-8, CH-86,8,7,'#c09060');
+  // Scattered items (burden rolling away — but they stay)
+  ctx.globalAlpha=1;
+  // Narration
+  ctx.globalAlpha=clamp((t-0.4)/0.4,0,1);
+  wt('"The burden you carried was never just weight. It was a warning.',80,CH-130,640,'rgba(160,130,130,1)',14,22);
+  wt('And now the road behind you was gone too."',80,CH-108,640,'rgba(160,130,130,1)',14,22);
+  ctx.globalAlpha=1;
+  // Try Again button
+  const bx=CW/2-90,by=CH-42;
+  const bhov=inR(MX,MY,bx,by,180,34);
+  rr(bx,by,180,34,6,bhov?'rgba(60,10,10,0.96)':'rgba(28,5,5,0.9)',bhov?'#882020':'#441010');
+  ft('Try Again',CW/2,by+22,bhov?'#eecccc':'#cc9898',15,'center',true);
+  if(MC&&bhov) resetGame();
+  drawTR();
+}
+
+// ============================================================
+// 27. CHARACTER CREATION
+// ============================================================
+const CC={hover:null,sel:'tinker',nameVal:'',beginHov:false};
+
+function initCC(){
+  GS.scene='cc'; ni.style.display='block'; ni.value=''; ni.focus();
+  ni.oninput=()=>{ CC.nameVal=ni.value.trim(); };
+}
+
+function renderCC(){
+  // Dark bg with starfield
+  fr(0,0,CW,CH,'#0a0808');
+  for(let i=0;i<80;i++){
+    const sx=(i*137.508)%CW, sy=(i*97.31)%280;
+    const r=(i*17)%3===0?2:1;
+    ctx.globalAlpha=0.3+0.5*Math.abs(Math.sin(FRAME*0.015+i));
+    fc(sx,sy,r,'#fffff0');
+  }
+  ctx.globalAlpha=1;
+  // Title
+  ctx.shadowColor='#c0943a'; ctx.shadowBlur=18;
+  ft('FROM THIS WORLD',CW/2,52,'#c0943a',30,'center',true);
+  ctx.shadowBlur=0;
+  ft("A Pilgrim's Progress",CW/2,80,'#8a7050',14,'center');
+  // Name label
+  ft('Name your pilgrim:',CW/2,136,'#b0a078',12,'center');
+  // HTML input rendered by browser at top:168px
+
+  // Background cards (2×2)
+  const keys=Object.keys(BKGS);
+  const cw=175,ch=132,gap=12;
+  const sx=(CW-2*cw-gap)/2, sy=204;
+  CC.hover=null; CC.beginHov=false;
+  for(let i=0;i<4;i++){
+    const k=keys[i], bg=BKGS[k];
+    const col=i%2, row=~~(i/2);
+    const cx=sx+col*(cw+gap), cy=sy+row*(ch+gap);
+    const sel=CC.sel===k, hov=inR(MX,MY,cx,cy,cw,ch);
+    if(hov) CC.hover=k;
+    rr(cx,cy,cw,ch,6,
+      sel?'rgba(56,44,14,0.96)':hov?'rgba(36,28,8,0.92)':'rgba(16,12,6,0.88)',
+      sel?'#c0943a':hov?'#7a6020':'#3a2e14', sel?2:1);
+    // Color swatch
+    fr(cx+8,cy+8,26,26,bg.col); sr(cx+8,cy+8,26,26,'rgba(255,255,255,0.1)',1);
+    ft(bg.label,cx+42,cy+24,'#f0e6c0',13,'left',true);
+    ft(bg.flavor.split('\n')[0],cx+8,cy+44,'#9a8860',10);
+    if(bg.flavor.includes('\n')) ft(bg.flavor.split('\n')[1],cx+8,cy+57,'#9a8860',10);
+    ft(`Faith:${bg.stats.faith}  Courage:${bg.stats.courage}`,cx+8,cy+76,'#aaa890',10);
+    ft(`Wisdom:${bg.stats.wisdom}  Humility:${bg.stats.humility}`,cx+8,cy+90,'#aaa890',10);
+    ft(`Starting Burden: ${bg.burden}`,cx+8,cy+ch-10,'#cc8888',10);
+    if(sel) ft('✓',cx+cw-12,cy+ch-10,'#c0943a',11,'right');
+    if(MC&&hov){
+      CC.sel=k; GS.bg=k; GS.stats={...bg.stats}; GS.burden=bg.burden;
+    }
+  }
+
+  // Begin button
+  const canStart=CC.nameVal.length>0;
+  const bx=CW/2-95, by=496, bw=190, bh=38;
+  const bhov=inR(MX,MY,bx,by,bw,bh);
+  if(bhov) CC.beginHov=true;
+  rr(bx,by,bw,bh,6,
+    canStart?(bhov?'rgba(80,60,14,0.96)':'rgba(44,34,8,0.92)'):'rgba(14,12,8,0.7)',
+    canStart?(bhov?'#c0943a':'#7a6020'):'#2e2610');
+  ft('Begin the Journey',CW/2,by+24,canStart?(bhov?'#f8eec0':'#d8c898'):'#4a4030',15,'center',canStart);
+  if(!canStart) ft('(enter your name above)',CW/2,by+bh+12,'#3a3020',9,'center');
+
+  if(MC&&bhov&&canStart&&!TR.active){
+    GS.name=CC.nameVal; GS.bg=CC.sel;
+    GS.stats={...BKGS[CC.sel].stats}; GS.burden=BKGS[CC.sel].burden;
+    ni.style.display='none';
+    fadeToScene('cod');
+  }
+  drawTR();
+}
+
+// ============================================================
+// 28. SCENE MANAGER
+// ============================================================
+function changeScene(name){
+  // Clean up
+  NPCS=[]; ENEMS=[]; PROJS=[]; PARTS.length=0;
+  APL=null; DLG=null; EXIT=null; WALLS=[];
+  GS.scene=name;
+  PL.hp=Math.max(PL.hp,30);
+
+  switch(name){
+    case 'cc':     initCC();    break;
+    case 'cod':    initCOD();   break;
+    case 'sod':    initSOD();   break;
+    case 'wwf':    initWWF();   break;
+    case 'wg':     initWG();    break;
+    case 'cross':  initCROSS(); break;
+    case 'voh':    initVOH();   break;
+    case 'apl':    initAPL();   break;
+    case 'heaven': END_T=0; ni.style.display='none'; GS.end='heaven'; break;
+    case 'hell':   END_T=0; ni.style.display='none'; GS.end='hell';   break;
+  }
+}
+
+function resetGame(){
+  Object.assign(GS,{
+    name:'Christian',bg:'tinker',stats:{faith:5,courage:5,wisdom:5,humility:5},
+    burden:80,saved:false,compassClear:false,guilt:0,dark:0,
+    inv:['compass'],comp:null,end:null,
+    flags:{metEvangelist:false,sloughHelped:false,followedWW:false,wicketPassed:false,
+           crossDone:false,swordGot:false,faithfulJoined:false,faithfulLeft:false,scrollLost:false}
+  });
+  Object.assign(PL,{x:200,y:PY1+200,hp:100,maxHp:100,atkCd:0,prayCd:0,invFrames:0,atkFlash:0,prayAura:0});
+  CC.sel='tinker'; CC.nameVal='';
+  changeScene('cc');
+}
+
+// ============================================================
+// 29. MAIN RENDER
+// ============================================================
+let FRAME=0;
+
+function render(){
+  fr(0,0,CW,CH,'#0a0808');
+
+  switch(GS.scene){
+    case 'cc':    renderCC();    return;
+    case 'heaven':renderHeaven();return;
+    case 'hell':  renderHell();  return;
+    case 'cross': renderCROSS();return;
+  }
+
+  // Gameplay scenes
+  switch(GS.scene){
+    case 'cod': bgCOD(); break;
+    case 'sod': bgSOD(); break;
+    case 'wwf': bgWWF(); break;
+    case 'wg':  bgWG();  break;
+    case 'voh': bgVOH(); break;
+    case 'apl': bgAPL(); break;
+  }
+
+  // Scene-specific overlay hints
+  sceneHints();
+
+  drawNPCs();
+  drawEnems();
+  drawApl();
+  drawProjs();
+  drawPlayer();
+  drawParts();
+  drawExit();
+  drawHUD();
+  drawDlg();
+  drawTR();
+}
+
+function sceneHints(){
+  switch(GS.scene){
+    case 'cod':
+      if(!GS.flags.metEvangelist) ft('Find Evangelist to learn the way forward.',CW/2,PY2-8,'#cc8820',10,'center');
+      break;
+    case 'sod':
+      if(!SV.sloughClear) ft('The bog is treacherous. Find the stepping stones — or find Help.',CW/2,PY2-8,'#8899aa',9,'center');
+      break;
+    case 'voh':
+      if(SV.enemiesSpawned&&ENEMS.length>0) ft('Defend yourself! Space: Attack  P: Pray',CW/2,PY2-8,'#cc9944',10,'center');
+      else if(SV.allDead)                   ft('The path north is clear. Walk forward.',CW/2,PY2-8,'#88cc88',10,'center');
+      else if(!NPCS.find(n=>n.id==='faithful')?.done) ft('E: Talk to Faithful',CW/2,PY2-8,'#88aa88',9,'center');
+      break;
+    case 'apl':
+      if(!SV.battleGo) ft('Approach and face what stands before you.',CW/2,PY2-8,'#cc8888',10,'center');
+      else             ft('Space: Attack   P: Pray   Dodge the darts!',CW/2,PY2-8,'#cc9944',10,'center');
+      break;
+    default:
+      if(!DLG) ft('WASD/Arrows: Move   E: Talk',CW/2,PY2-8,'#44433a',9,'center');
+  }
+}
+
+// ============================================================
+// 30. MAIN LOOP
+// ============================================================
+function update(){
+  FRAME++;
+  updTR();
+  if(GS.scene==='cc'||GS.scene==='heaven'||GS.scene==='hell') return;
+  if(GS.scene==='cross'){ if(SV.phase===0) updPlayer(); updCROSS(); updParts(); return; }
+
+  updPlayer();
+  collideWalls();
+  if(!DLG) checkNPCTalk();
+  updEnems();
+  if(GS.scene==='voh') updVOH();
+  if(GS.scene==='apl') updAPL();
+  updParts();
+  chkExit();
+}
+
+function loop(){
+  update();
+  render();
+  Object.assign(KP,K);
+  MC=false;
+  requestAnimationFrame(loop);
+}
+
+// ============================================================
+// INIT
+// ============================================================
+buildDlgs();
+changeScene('cc');
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
