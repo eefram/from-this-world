@@ -34,7 +34,8 @@ const FOV=Math.PI/3;                  // 60°
 const PLANE_LEN=Math.tan(FOV/2);
 const MAX_DEPTH=16;
 const MOVE_SPD=0.07;
-const ROT_SPD =0.045;
+const ROT_SPD =0.022;
+const MOUSE_SENS=0.0018;
 const INTERACT_DIST=2.2;
 const ATK_DIST=2.0;
 
@@ -186,13 +187,20 @@ function plSpd(){ return GS.burden>=75?0.038:GS.burden>=50?0.055:GS.burden>=25?0
 // ─────────────────────────────────────────
 const K={},KP={};
 let MX=0,MY=0,MC=false;
+let mouseDX=0; // accumulated mouse x delta for look
 const canvas=document.getElementById('c');
 const ctx=canvas.getContext('2d');
 const ni=document.getElementById('ni');
 document.addEventListener('keydown',e=>{K[e.key]=true;if([' ','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key))e.preventDefault();});
 document.addEventListener('keyup',  e=>{K[e.key]=false;});
-canvas.addEventListener('mousemove',e=>{const r=canvas.getBoundingClientRect();MX=e.clientX-r.left;MY=e.clientY-r.top;});
+canvas.addEventListener('mousemove',e=>{
+  const r=canvas.getBoundingClientRect();MX=e.clientX-r.left;MY=e.clientY-r.top;
+  if(document.pointerLockElement===canvas) mouseDX+=e.movementX;
+});
 canvas.addEventListener('mousedown',e=>{const r=canvas.getBoundingClientRect();MX=e.clientX-r.left;MY=e.clientY-r.top;MC=true;});
+canvas.addEventListener('click',()=>{
+  if(!['cc','heaven','hell'].includes(GS.scene)&&!DLG) canvas.requestPointerLock();
+});
 function jp(k){return K[k]&&!KP[k];}
 function inR(px,py,rx,ry,rw,rh){return px>=rx&&px<=rx+rw&&py>=ry&&py<=ry+rh;}
 
@@ -332,34 +340,34 @@ function renderSprites(sprites){
   });
 
   for(const sp of sorted){
-    const sx=sp.x-PL.x, sy=sp.y-PL.y;
-    const tX=invDet*(dirY*sx-dirX*sy);   // depth (>0 = in front)
-    const tY=invDet*(-plY*sx+plX*sy);    // screen x offset
-    if(tX<=0.1) continue;
-    const scrX=~~((CW/2)*(1+tY/tX));
-    const h=Math.abs(~~(VIEW_H/tX));
-    const w=Math.abs(~~(VIEW_H/tX));     // square sprite
-    const x0=scrX-w/2, x1=scrX+w/2;
+    const spRelX=sp.x-PL.x, spRelY=sp.y-PL.y;
+    // tScrn = lateral screen position; tDepth = perpendicular depth (>0 = in front)
+    const tScrn =invDet*(dirY*spRelX-dirX*spRelY);
+    const tDepth=invDet*(-plY*spRelX+plX*spRelY);
+    if(tDepth<=0.1) continue;
+    const scrX=~~((CW/2)*(1+tScrn/tDepth));
+    const h=Math.abs(~~(VIEW_H/tDepth));
+    const x0=scrX-h/2, x1=scrX+h/2;
     const y0=~~(HALF_H-h/2), y1=~~(HALF_H+h/2);
 
-    for(let sx2=~~x0;sx2<~~x1;sx2++){
-      if(sx2<0||sx2>=CW) continue;
-      if(tX>=ZBuf[sx2]) continue;       // occluded by wall
-      const u=(sx2-x0)/(x1-x0);         // 0..1 across sprite
-      ctx.fillStyle=drawSpriteCol(sp,u,tX,h);
-      ctx.fillRect(sx2,y0,1,y1-y0);
+    for(let sc=~~x0;sc<~~x1;sc++){
+      if(sc<0||sc>=CW) continue;
+      if(tDepth>=ZBuf[sc]) continue;    // occluded by wall
+      const u=(sc-x0)/(x1-x0);
+      ctx.fillStyle=drawSpriteCol(sp,u,tDepth,h);
+      ctx.fillRect(sc,y0,1,y1-y0);
     }
 
     // Name / talk prompt above sprite
     if(sp.name){
       const d3=dist2d(PL.x,PL.y,sp.x,sp.y);
-      if(d3<INTERACT_DIST*2.5&&tX>0){
+      if(d3<INTERACT_DIST*2.5&&tDepth>0){
         ft(sp.name,scrX,Math.max(VIEW_T+10,y0-20),'#e8d890',10,'center');
         if(d3<INTERACT_DIST&&!sp.done) ft('[E] Talk',scrX,Math.max(VIEW_T+22,y0-8),'#c0943a',9,'center');
       }
     }
     // Enemy HP bar
-    if(sp.isEnemy&&tX<6){
+    if(sp.isEnemy&&tDepth<6){
       const bw=60, bx=scrX-bw/2;
       fr(bx,y0-8,bw,5,'#441111');
       fr(bx,y0-8,bw*(sp.hp/sp.maxHp),5,'#cc2222');
@@ -640,26 +648,39 @@ function updPlayer(){
   const map=currentMap(); if(!map)return;
   const mH=map.length,mW=map[0].length;
   const spd=plSpd();
-  const rot=ROT_SPD;
-  let moved=false;
 
-  // Rotation
-  if(K['ArrowLeft'] ||K['a']||K['A']){PL.angle-=rot;moved=true;}
-  if(K['ArrowRight']||K['d']||K['D']){PL.angle+=rot;moved=true;}
+  // Mouse look (pointer-lock delta)
+  PL.angle+=mouseDX*MOUSE_SENS;
+  mouseDX=0;
 
-  // Move forward / backward
+  // Keyboard turning (arrow keys only)
+  if(K['ArrowLeft']) PL.angle-=ROT_SPD;
+  if(K['ArrowRight'])PL.angle+=ROT_SPD;
+
+  // Forward / backward (W/S or arrow up/down)
   const dx=Math.cos(PL.angle)*spd, dy=Math.sin(PL.angle)*spd;
   if(K['ArrowUp']||K['w']||K['W']){
     const nx=PL.x+dx, ny=PL.y+dy;
     if(Math.floor(ny)>=0&&Math.floor(ny)<mH&&map[Math.floor(ny)][~~PL.x]===0) PL.y=ny;
     if(Math.floor(PL.y)>=0&&Math.floor(PL.y)<mH&&map[~~PL.y][Math.floor(nx)]===0) PL.x=nx;
-    moved=true;
   }
   if(K['ArrowDown']||K['s']||K['S']){
     const nx=PL.x-dx, ny=PL.y-dy;
     if(Math.floor(ny)>=0&&Math.floor(ny)<mH&&map[Math.floor(ny)][~~PL.x]===0) PL.y=ny;
     if(Math.floor(PL.y)>=0&&Math.floor(PL.y)<mH&&map[~~PL.y][Math.floor(nx)]===0) PL.x=nx;
-    moved=true;
+  }
+
+  // Strafe left / right (A/D)
+  const px=-Math.sin(PL.angle)*spd, py=Math.cos(PL.angle)*spd; // rightward perpendicular
+  if(K['d']||K['D']){
+    const nx=PL.x+px, ny=PL.y+py;
+    if(Math.floor(ny)>=0&&Math.floor(ny)<mH&&map[Math.floor(ny)][~~PL.x]===0) PL.y=ny;
+    if(Math.floor(PL.y)>=0&&Math.floor(PL.y)<mH&&map[~~PL.y][Math.floor(nx)]===0) PL.x=nx;
+  }
+  if(K['a']||K['A']){
+    const nx=PL.x-px, ny=PL.y-py;
+    if(Math.floor(ny)>=0&&Math.floor(ny)<mH&&map[Math.floor(ny)][~~PL.x]===0) PL.y=ny;
+    if(Math.floor(PL.y)>=0&&Math.floor(PL.y)<mH&&map[~~PL.y][Math.floor(nx)]===0) PL.x=nx;
   }
 
   PL.atkCd=Math.max(0,PL.atkCd-1);
@@ -981,7 +1002,7 @@ function drawHUD(){
   drawSlot(80, VIEW_B+17,'scroll', 'Scroll');
   drawSlot(152,VIEW_B+17,'sword',  'Sword');
   // Controls hint
-  ft('W/S: Move   A/D: Turn   E: Talk   Space: Attack   P: Pray',CW/2,VIEW_B+HUD_B-8,'#4a4030',9,'center');
+  ft('WASD: Move/Strafe   Mouse: Look   E: Talk   Space: Atk   P: Pray',CW/2,VIEW_B+HUD_B-8,'#4a4030',9,'center');
   // Stats
   const sx=240,sy=VIEW_B+15;
   ft(`Faith:${GS.stats.faith}`,    sx,    sy,   '#7a8aff',10);
@@ -1278,6 +1299,12 @@ function render(){
   if(sc==='cross')drawCrossOverlay();
 
   // Scene-specific hints
+  // Mouse-lock hint
+  if(document.pointerLockElement!==canvas){
+    fr(0,VIEW_B-22,CW,22,'rgba(0,0,0,0.55)');
+    ft('Click to capture mouse for look control  |  Esc to release',CW/2,VIEW_B-7,'#7a6838',9,'center');
+  }
+
   if(sc==='cod'&&!GS.flags.metEvangelist){
     fr(0,VIEW_T,CW,30,'rgba(0,0,0,0.55)');ft('Find Evangelist — speak with him to learn the way forward.',CW/2,VIEW_T+20,'#cc8820',11,'center');
   }
